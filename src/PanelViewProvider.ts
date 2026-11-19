@@ -6,6 +6,8 @@ import { SessionHub } from './core/SessionHub'
  * Hosts the original React interface (built into webview/dist) inside a VSCode side panel and
  * connects it to the SessionHub, which runs the `claude` CLI.
  */
+const SETTINGS_KEY = 'ccPanel.settings'
+
 export class PanelViewProvider implements vscode.WebviewViewProvider {
   static readonly viewId = 'ccPanel.panel'
 
@@ -33,7 +35,21 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
       version: String(this.context.extension.packageJSON.version ?? ''),
       post: (message) => void view.webview.postMessage(message),
       log: (line) => this.log.appendLine(line),
+      // Settings follow the person across projects, as they did in the JetBrains plugin.
+      store: {
+        get: () => this.context.globalState.get(SETTINGS_KEY),
+        set: (value) => void this.context.globalState.update(SETTINGS_KEY, value),
+      },
       editor: {
+        isDark: () =>
+          vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.Dark ||
+          vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.HighContrast,
+        language: () => vscode.env.language,
+        monoFamily: () =>
+          (vscode.workspace.getConfiguration('editor').get<string>('fontFamily') ?? '')
+            .split(',')[0]!
+            .trim()
+            .replace(/^['"]|['"]$/g, ''),
         openFile: (filePath, line, column) => void this.openFile(filePath, line, column),
         openExternal: (url) => void vscode.env.openExternal(vscode.Uri.parse(url)),
         clipboardWrite: (text) => void vscode.env.clipboard.writeText(text),
@@ -48,7 +64,11 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
         this.log.appendLine(`unreadable message from the page: ${String(error)}`)
       }
     })
-    view.onDidDispose(() => hub.dispose())
+    const themeListener = vscode.window.onDidChangeActiveColorTheme(() => hub.themeChanged())
+    view.onDidDispose(() => {
+      themeListener.dispose()
+      hub.dispose()
+    })
   }
 
   dispose(): void {

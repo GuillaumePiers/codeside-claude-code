@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import * as path from 'node:path'
 import { ClaudeProcess } from './ClaudeProcess'
 import { listConversations, readPage, transcriptFile } from './History'
+import { Settings, type SettingsStore } from './Settings'
 import {
   ASK_DISMISSED,
   ASK_TOOL,
@@ -29,8 +30,16 @@ export interface HubOptions {
   version: string
   post: (message: unknown) => void
   log: (line: string) => void
+  /** Where settings are kept between restarts; in memory only when absent. */
+  store?: SettingsStore
   /** What only the editor can do. Optional so the hub runs without VSCode in tests. */
   editor?: {
+    /** Whether the editor's colour theme is dark, for the panel's "as in the editor" theme. */
+    isDark: () => boolean
+    /** The editor's display language, e.g. 'fr'. */
+    language: () => string
+    /** The editor's code font, used for code in the panel. */
+    monoFamily: () => string
     openFile: (filePath: string, line?: number, column?: number) => void
     openExternal: (url: string) => void
     clipboardWrite: (text: string) => void
@@ -61,9 +70,16 @@ export class SessionHub {
   private readonly permissions = new Map<string, { tab: Tab; request: ToolPermission }>()
   private readonly plans = new Map<string, { tab: Tab; request: ToolPermission }>()
   private readonly asks = new Map<string, { tab: Tab; request: ToolPermission }>()
-  private preferences = { model: '', effort: '', mode: 'manual' }
+  private readonly settings: Settings
 
-  constructor(private readonly options: HubOptions) {}
+  constructor(private readonly options: HubOptions) {
+    this.settings = new Settings(options.store)
+  }
+
+  /** The editor's theme changed: the panel follows it unless a theme was chosen in its settings. */
+  themeChanged(): void {
+    this.options.post(this.themeMessage())
+  }
 
   handle(message: Message): void {
     const sessionId = str(message.sessionId)
@@ -127,13 +143,68 @@ export class SessionHub {
         this.change(sessionId, 'effort', str(message.effort))
         return
       case 'setDefaultMode':
-        this.preferences.mode = str(message.mode)
+        this.settings.update({ mode: str(message.mode) })
         return
       case 'setDefaultModel':
-        this.preferences.model = str(message.model)
+        this.settings.update({ model: str(message.model) })
         return
       case 'setDefaultEffort':
-        this.preferences.effort = str(message.effort)
+        this.settings.update({ effort: str(message.effort) })
+        return
+      case 'setComposerLayout':
+        this.settings.update({ composerLayout: str(message.layout) })
+        return
+      case 'setPasteCollapse':
+        this.settings.update({ pasteCollapse: str(message.lines) })
+        return
+      case 'setSendKey':
+        this.settings.update({ sendKey: str(message.key) })
+        return
+      case 'setCalmColors': {
+        const vivid = typeof message.vivid === 'number' ? message.vivid : 100
+        this.settings.update({ calmVivid: vivid })
+        this.options.post({ type: 'calmColors', vivid })
+        return
+      }
+      case 'setHiddenIndicators': {
+        const hidden = Array.isArray(message.hidden) ? message.hidden.map(String) : []
+        this.settings.update({ hiddenIndicators: hidden })
+        this.options.post({ type: 'indicators', hidden })
+        return
+      }
+      case 'setCustomModels': {
+        const models = Array.isArray(message.models) ? message.models.map(String) : []
+        this.settings.update({ customModels: models })
+        this.options.post({ type: 'customModels', models })
+        return
+      }
+      case 'setLanguage':
+        this.settings.update({ language: str(message.language) })
+        this.options.post({ type: 'locale', language: str(message.language), ideLanguage: this.ideLanguage() })
+        return
+      case 'setRestoreTabs':
+      case 'setShareEditor':
+      case 'setSpellcheck': {
+        const key = ({ setRestoreTabs: 'restoreTabs', setShareEditor: 'shareEditor', setSpellcheck: 'spellcheck' } as const)[message.type]
+        this.settings.update({ [key]: message.on === true })
+        this.options.post({ type: key, on: message.on === true })
+        return
+      }
+      case 'setTheme':
+        this.settings.update({ theme: str(message.theme) })
+        this.options.post(this.themeMessage())
+        return
+      case 'setTextSize':
+        this.settings.update({ textSize: typeof message.size === 'number' ? message.size : undefined })
+        this.options.post(this.typographyMessage())
+        return
+      case 'soundSettings':
+        this.settings.update({
+          sounds: {
+            muted: Array.isArray(message.muted) ? message.muted.map(String) : [],
+            volumes: (message.volumes as Record<string, number>) ?? {},
+          },
+        })
         return
       case 'openFile':
         this.options.editor?.openFile(
@@ -176,13 +247,14 @@ export class SessionHub {
         projectName: path.basename(this.options.cwd),
         workingDirectory: this.options.cwd,
         pluginVersion: this.options.version,
-        preferences: {
-          ...this.preferences,
-          startingModel: this.preferences.model,
-          startingEffort: this.preferences.effort,
-        },
+        preferences: this.preferencesMessage(),
+        ...(this.settings.value.sounds ? { sounds: this.settings.value.sounds } : {}),
       },
       { type: 'auth', ...auth },
+      this.themeMessage(),
+      this.typographyMessage(),
+      { type: 'locale', language: this.settings.value.language ?? '', ideLanguage: this.ideLanguage() },
+      ...(this.settings.value.customModels ? [{ type: 'customModels', models: this.settings.value.customModels }] : []),
       this.sessionsMessage(),
       { type: 'activeTab', sessionId: this.activeTab },
     ])
@@ -502,7 +574,7 @@ export class SessionHub {
   private tab(sessionId: string): Tab {
     let tab = this.tabs.get(sessionId)
     if (!tab) {
-      tab = { id: sessionId, title: '', status: 'idle', ...this.preferences }
+      tab = { id: sessionId, title: '', status: 'idle', ...this.settings.starting }
       this.tabs.set(sessionId, tab)
       this.options.post(this.sessionsMessage())
     }
@@ -513,6 +585,48 @@ export class SessionHub {
     if (tab.status === status) return
     tab.status = status
     this.options.post({ type: 'status', sessionId: tab.id, state: status })
+  }
+
+  private preferencesMessage(): Record<string, unknown> {
+    const v = this.settings.value
+    const starting = this.settings.starting
+    return {
+      model: v.model,
+      effort: v.effort,
+      mode: v.mode,
+      newTabModel: v.newTabModel,
+      newTabEffort: v.newTabEffort,
+      startingModel: starting.model,
+      startingEffort: starting.effort,
+      ...(v.composerLayout !== undefined ? { composerLayout: v.composerLayout } : {}),
+      ...(v.pasteCollapse !== undefined ? { pasteCollapse: v.pasteCollapse } : {}),
+      ...(v.sendKey !== undefined ? { sendKey: v.sendKey } : {}),
+      ...(v.calmVivid !== undefined ? { calmVivid: v.calmVivid } : {}),
+      ...(v.hiddenIndicators !== undefined ? { hiddenIndicators: v.hiddenIndicators } : {}),
+      language: v.language ?? '',
+      ideLanguage: this.ideLanguage(),
+      ...(v.restoreTabs !== undefined ? { restoreTabs: v.restoreTabs } : {}),
+      ...(v.shareEditor !== undefined ? { shareEditor: v.shareEditor } : {}),
+      ...(v.spellcheck !== undefined ? { spellcheck: v.spellcheck } : {}),
+    }
+  }
+
+  private themeMessage(): Message {
+    return { type: 'theme', theme: this.settings.value.theme ?? '', ideDark: this.options.editor?.isDark() ?? true }
+  }
+
+  private typographyMessage(): Message {
+    return {
+      type: 'typography',
+      monoFamily: this.options.editor?.monoFamily() ?? '',
+      uiFamily: '',
+      lineHeight: 0,
+      ...(this.settings.value.textSize !== undefined ? { textSize: this.settings.value.textSize } : {}),
+    }
+  }
+
+  private ideLanguage(): string {
+    return (this.options.editor?.language() ?? 'en').split('-')[0] ?? 'en'
   }
 
   private sessionsMessage(): Message {
