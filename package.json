@@ -1,0 +1,64 @@
+{
+  "name": "lookout-claude-code",
+  "displayName": "Lookout for Claude Code",
+  "description": "A chat panel for the Claude Code CLI. Independent modified version of Amazing Claude Code GUI by Maksim Zolotoi, not the original.",
+  "version": "0.0.1",
+  "publisher": "your-publisher-id",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "https://gitlab.gpierson.fr/desktop/lookout-claude-code.git"
+  },
+  "private": true,
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "lookout",
+          "title": "Lookout",
+          "icon": "media/lookout.svg"
+        }
+      ]
+    },
+    "views": {
+      "lookout": [
+        {
+          "type": "webview",
+          "id": "lookout.panel",
+          "name": "Claude Code"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "lookout.showLog",
+        "title": "Lookout: Show Log"
+      }
+    ]
+  },
+  "scripts": {
+    "build:webview": "pnpm --filter ./webview build",
+    "build:extension": "node esbuild.mjs",
+    "build": "pnpm build:webview && pnpm build:extension",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "package": "pnpm build && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "22.10.2",
+    "@types/vscode": "1.95.0",
+    "@vscode/vsce": "3.2.1",
+    "esbuild": "0.24.2",
+    "typescript": "5.7.2"
+  },
+  "packageManager": "pnpm@10.28.0"
+}

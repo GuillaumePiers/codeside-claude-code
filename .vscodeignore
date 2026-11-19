@@ -1,0 +1,8 @@
+**
+!package.json
+!LICENSE
+!NOTICE.md
+!README.md
+!media/**
+!out/extension.js
+!webview/dist/**

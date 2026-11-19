@@ -1,0 +1,10 @@
+packages:
+  - webview
+
+# Inherited from the original project: smooth-stream-text is published by the original author,
+# and pnpm's minimum release age policy would otherwise hold back its fresh releases.
+minimumReleaseAgeExclude:
+  - smooth-stream-text
+
+onlyBuiltDependencies:
+  - esbuild
