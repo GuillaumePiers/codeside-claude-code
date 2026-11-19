@@ -10,6 +10,15 @@ import { Plugins } from './Plugins'
 import { FORK_WHOLE, type ForkOrigin, inheritedUuids, resolveFork, seamEvent } from './Fork'
 import { type QueueEntry, SessionQueue } from './Queue'
 import { runShell } from './Shell'
+import { ALLOW_BYPASS_FLAG, supportsFlag } from './CliHelp'
+import {
+  SETTING_SOURCES_FLAG,
+  bypassAllowedBySettings,
+  defaultMode,
+  normalizeSources,
+  repositoryOverrides,
+} from './ClaudeSettings'
+import { listProjectFiles } from './Files'
 import { StatsCollector } from './stats/StatsCollector'
 import { StatsLedger } from './stats/StatsLedger'
 import { TranscriptTokens, millions } from './stats/TranscriptTokens'
@@ -44,6 +53,12 @@ export interface HubOptions {
   log: (line: string) => void
   /** Where settings are kept between restarts; in memory only when absent. */
   store?: SettingsStore
+  /**
+   * This project's own settings (VSCode's workspaceState): which of Claude Code's settings layers its
+   * conversations load. The project's rather than the machine's: "this repository sets a gateway I do
+   * not want" is a fact about the repository.
+   */
+  projectStore?: { get(): ProjectSettings | undefined; set(value: ProjectSettings): void }
   /** Where the statistics are kept for the whole machine (a JSON file); in memory only when absent. */
   statsFile?: string
   /** The editor's name, shown under a shared picture of the statistics. */
@@ -85,6 +100,10 @@ type Message = Record<string, unknown> & { type?: string }
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 
+export interface ProjectSettings {
+  settingSources?: string
+}
+
 /** What a tab keeps between restarts. */
 interface TabState {
   id: string
@@ -101,6 +120,8 @@ interface TabState {
   quote?: string
   /** Where the fork comes from, fixed when it was made (see Fork.ts). */
   fork?: ForkOrigin
+  /** Fast mode asked for this conversation alone. */
+  fast?: boolean
 }
 
 export interface SavedTabs {
@@ -147,6 +168,11 @@ export class SessionHub {
   private readonly queue = new SessionQueue()
   /** Side questions still out, by the page's id: the tab and the control request answering it. */
   private readonly asides = new Map<string, { tab: Tab; requestId: string }>()
+  /** Launch flags the installed CLI knows, read from its --help when the page opens. */
+  private flags = { settingSources: false, allowBypass: false }
+  /** Asked once; a miss lets the next sign-in check ask again. */
+  private modelsAsked = false
+  private filesSentAt = 0
 
   constructor(private readonly options: HubOptions) {
     this.settings = new Settings(options.store)
@@ -188,13 +214,14 @@ export class SessionHub {
   /** Written on every change, so a crash loses nothing either. */
   private saveTabs(): void {
     this.options.tabStore?.set({
-      tabs: [...this.tabs.values()].map(({ id, title, conversationId, model, effort, mode, parentId, groupId, depth, quote, fork }) => ({
+      tabs: [...this.tabs.values()].map(({ id, title, conversationId, model, effort, mode, parentId, groupId, depth, quote, fork, fast }) => ({
         id,
         title,
         conversationId,
         model,
         effort,
         mode,
+        ...(fast ? { fast } : {}),
         ...(parentId ? { parentId, groupId, depth, quote, fork } : {}),
       })),
       activeTab: this.activeTab,
@@ -329,12 +356,28 @@ export class SessionHub {
         return
       case 'setDefaultMode':
         this.settings.update({ mode: str(message.mode) })
+        this.options.post(this.newTabDefaults())
         return
+      // The pins for every tab after this one; a pick in a tab's chip is `setModel`/`setEffort`.
       case 'setDefaultModel':
-        this.settings.update({ model: str(message.model) })
+        this.settings.update({ newTabModel: str(message.model) })
+        this.options.post(this.newTabDefaults())
         return
       case 'setDefaultEffort':
-        this.settings.update({ effort: str(message.effort) })
+        this.settings.update({ newTabEffort: str(message.effort) })
+        this.options.post(this.newTabDefaults())
+        return
+      case 'setFastMode':
+        this.setFastMode(sessionId, message.on === true)
+        return
+      case 'askSettingSources':
+        void this.sendSettingSources(true)
+        return
+      case 'setSettingSources':
+        this.options.projectStore?.set({ ...this.options.projectStore.get(), settingSources: normalizeSources(str(message.value)) })
+        void this.sendSettingSources(false)
+        void this.sendModeAvailability()
+        this.options.post(this.newTabDefaults())
         return
       case 'setComposerLayout':
         this.settings.update({ composerLayout: str(message.layout) })
@@ -483,6 +526,7 @@ export class SessionHub {
         pluginVersion: this.options.version,
         preferences: this.preferencesMessage(),
         ...(this.settings.value.sounds ? { sounds: this.settings.value.sounds } : {}),
+        settingSources: this.settingSources(),
       },
       { type: 'auth', ...auth },
       this.themeMessage(),
@@ -498,6 +542,143 @@ export class SessionHub {
     this.replayTabs()
     this.sendCommandHints()
     void this.sendProject()
+    this.options.post(this.newTabDefaults())
+    for (const tab of this.tabs.values()) if (tab.fast) this.options.post({ type: 'fastMode', sessionId: tab.id, on: true })
+    void this.sendFiles(true)
+    void this.readFlags().then(() => this.sendModeAvailability())
+    if (auth.loggedIn) void this.refreshModels()
+  }
+
+  // --- What the panel needs to know about the CLI and the project -------------------
+
+  private settingSources(): string {
+    return normalizeSources(this.options.projectStore?.get()?.settingSources ?? '')
+  }
+
+  /** The mode a tab starts in: the one chosen for new tabs, otherwise the settings' `defaultMode`. */
+  private startingMode(): string {
+    return this.settings.value.mode || defaultMode(this.options.cwd, this.settingSources())
+  }
+
+  private async readFlags(): Promise<void> {
+    const [settingSources, allowBypass] = await Promise.all([
+      supportsFlag(this.executable, SETTING_SOURCES_FLAG),
+      supportsFlag(this.executable, ALLOW_BYPASS_FLAG),
+    ])
+    this.flags = { settingSources, allowBypass }
+  }
+
+  /** Whether "no questions" may be switched into: the CLI has to allow the switch, and no settings file forbid it. */
+  private async sendModeAvailability(): Promise<void> {
+    await this.readFlags()
+    this.options.post({
+      type: 'modeAvailability',
+      bypassPermissions: this.flags.allowBypass && bypassAllowedBySettings(this.options.cwd, this.settingSources()),
+    })
+  }
+
+  /** The settings-sources screen: the choice, what the repository would set (names only), and - asked - whether the CLI knows the flag. */
+  private async sendSettingSources(withCapability: boolean): Promise<void> {
+    if (withCapability) await this.readFlags()
+    this.options.post({
+      type: 'settingSources',
+      value: this.settingSources(),
+      repository: repositoryOverrides(this.options.cwd),
+      ...(withCapability ? { supported: this.flags.settingSources } : {}),
+    })
+  }
+
+  private newTabDefaults(): Record<string, unknown> {
+    const v = this.settings.value
+    const starting = this.settings.starting
+    return {
+      type: 'newTabDefaults',
+      model: v.newTabModel,
+      effort: v.newTabEffort,
+      mode: this.startingMode(),
+      startingModel: starting.model,
+      startingEffort: starting.effort,
+      unpinnedModel: v.model,
+      unpinnedEffort: v.effort,
+    }
+  }
+
+  /**
+   * The model catalogue as `/model` shows it - decided by the account, the provider and the organization,
+   * so asked of the CLI rather than kept here. A live conversation is asked if there is one, otherwise a
+   * one-off process (see ClaudeProcess.ping).
+   */
+  private async refreshModels(): Promise<void> {
+    if (this.modelsAsked) return
+    this.modelsAsked = true
+    const live = [...this.tabs.values()].find((tab) => tab.process)?.process
+    let answer: Record<string, unknown> | undefined
+    if (live) {
+      answer = await live.control('list_models')
+    } else {
+      const ping = new ClaudeProcess({
+        executable: this.executable,
+        cwd: this.options.cwd,
+        ping: true,
+        onEvent: (event) => {
+          if (event.type === 'control_response') ping.handleControlResponse(event)
+        },
+        onStderr: () => {},
+        onExit: () => {},
+      })
+      answer = await ping.control('list_models')
+      ping.kill()
+    }
+    const models = Array.isArray(answer?.models) ? (answer.models as Message[]) : undefined
+    if (!models) {
+      this.modelsAsked = false
+      this.options.log('model catalogue unavailable')
+      return
+    }
+    this.options.post({
+      type: 'models',
+      account: '',
+      models: models
+        .filter((model) => str(model.value))
+        .map((model) => ({
+          value: str(model.value),
+          label: str(model.displayName),
+          description: str(model.description),
+          resolved: str(model.resolvedModel),
+          ...(typeof model.disabled === 'boolean' ? { disabled: model.disabled } : {}),
+          ...(model.supportsFastMode === true ? { fast: true } : {}),
+        })),
+    })
+  }
+
+  /** How much of the conversation's context window is taken, as the CLI counts it (the `/context` figure). */
+  private async refreshContext(tab: Tab): Promise<void> {
+    const usage = await tab.process?.control('get_context_usage')
+    const used = Number(usage?.totalTokens)
+    const max = Number(usage?.maxTokens)
+    if (!Number.isFinite(used) || !Number.isFinite(max) || max <= 0) return
+    this.options.post({ type: 'context', sessionId: tab.id, used, max })
+  }
+
+  /** The project's files for "@" - again after turns, since the agent creates files, but not more than twice a minute. */
+  private async sendFiles(force = false): Promise<void> {
+    const now = Date.now()
+    if (!force && now - this.filesSentAt < 30_000) return
+    this.filesSentAt = now
+    try {
+      this.options.post({ type: 'files', files: await listProjectFiles(this.options.cwd) })
+    } catch (error) {
+      this.options.log(`the file list could not be read: ${String(error)}`)
+    }
+  }
+
+  /** Fast mode for this conversation alone: no setting is written, and no next tab starts with it. */
+  private setFastMode(sessionId: string, on: boolean): void {
+    const tab = this.tab(sessionId)
+    tab.fast = on
+    void tab.process?.control('apply_flag_settings', { settings: { fastMode: on } })
+    this.options.post({ type: 'fastMode', sessionId, on })
+    this.saveTabs()
   }
 
   /** The slash commands on disk, for the suggestions under `/` before a conversation has named its own. */
@@ -558,6 +739,7 @@ export class SessionHub {
       tab.model = str(message.model) || parent?.model || tab.model
       tab.effort = str(message.effort) || parent?.effort || tab.effort
       tab.mode = str(message.mode) || parent?.mode || tab.mode
+      tab.fast = parent?.fast
       this.stats.noteSessionOpened(sessionId, parentId, tab.groupId, tab.depth)
     }
     this.options.post(this.sessionsMessage())
@@ -775,18 +957,28 @@ export class SessionHub {
       void tab.process?.control('apply_flag_settings', { settings: ClaudeProcess.effortSettings(value) })
       this.options.post({ type: 'effort', sessionId, effort: value })
       this.saveTabs()
+      // The last pick is what an unpinned new tab starts on.
+      this.settings.update({ effort: value })
+      this.options.post(this.newTabDefaults())
       return
     }
     const previous = tab.model
     tab.model = value
     this.saveTabs()
+    const remember = (): void => {
+      this.settings.update({ model: value })
+      this.options.post(this.newTabDefaults())
+    }
     if (!tab.process) {
       this.options.post({ type: 'model', sessionId, model: value, applied: true })
+      remember()
       return
     }
     void tab.process.control('set_model', { model: value || 'default' }).then((answer) => {
       if (answer) {
         this.options.post({ type: 'model', sessionId, model: value, applied: true })
+        remember()
+        void this.refreshContext(tab)
       } else {
         // Refused (or no answer): back to the model that works, so a restart does not bring the failed one up.
         tab.model = previous
@@ -818,6 +1010,8 @@ export class SessionHub {
       resume: tab.conversationId,
       // A fork not started yet comes up as a new conversation holding its source up to the line it was cut at.
       fork: !tab.conversationId && tab.fork?.at ? { from: tab.fork.source, at: tab.fork.at } : undefined,
+      settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
+      allowBypass: this.flags.allowBypass,
       onEvent: (event) => this.onEvent(tab, event),
       onStderr: (text) => this.options.log(`claude stderr (${tab.id}): ${text.trim()}`),
       onExit: (code) => {
@@ -831,6 +1025,10 @@ export class SessionHub {
       },
     })
     tab.process = process
+    if (this.settingSources() && !this.flags.settingSources) {
+      this.options.log(`this claude does not know ${SETTING_SOURCES_FLAG}: every settings layer is loaded`)
+    }
+    if (tab.fast) void process.control('apply_flag_settings', { settings: { fastMode: true } })
     return process
   }
 
@@ -859,6 +1057,7 @@ export class SessionHub {
         tab.conversationId = event.session_id
         this.options.post({ type: 'conversation', sessionId: tab.id, conversationId: event.session_id })
         this.saveTabs()
+        void this.refreshContext(tab)
       }
     }
 
@@ -869,6 +1068,8 @@ export class SessionHub {
     if (event.type === 'result') {
       this.setStatus(tab, 'idle')
       void this.refreshTodayTokens()
+      void this.refreshContext(tab)
+      void this.sendFiles()
       // After every turn: the subscription windows and the context window size, and the branch.
       void this.refreshUsage(tab)
       void this.sendProject()
@@ -910,7 +1111,9 @@ export class SessionHub {
   // --- Sign-in ----------------------------------------------------------------------
 
   private async sendAuth(): Promise<void> {
-    this.options.post({ type: 'auth', ...(await this.authStatus()) })
+    const auth = await this.authStatus()
+    this.options.post({ type: 'auth', ...auth })
+    if (auth.loggedIn) void this.refreshModels()
   }
 
   /**
@@ -940,6 +1143,7 @@ export class SessionHub {
   private async setExecutablePath(path: string): Promise<void> {
     await this.options.editor?.setExecutablePath(path)
     this.executable = path || 'claude'
+    this.modelsAsked = false
     await this.sendAuth()
   }
 
@@ -1174,7 +1378,7 @@ export class SessionHub {
   private tab(sessionId: string): Tab {
     let tab = this.tabs.get(sessionId)
     if (!tab) {
-      tab = { id: sessionId, title: '', status: 'idle', ...this.settings.starting }
+      tab = { id: sessionId, title: '', status: 'idle', ...this.settings.starting, mode: this.startingMode() }
       this.tabs.set(sessionId, tab)
       this.options.post(this.sessionsMessage())
     }
@@ -1196,7 +1400,7 @@ export class SessionHub {
     return {
       model: v.model,
       effort: v.effort,
-      mode: v.mode,
+      mode: this.startingMode(),
       newTabModel: v.newTabModel,
       newTabEffort: v.newTabEffort,
       startingModel: starting.model,

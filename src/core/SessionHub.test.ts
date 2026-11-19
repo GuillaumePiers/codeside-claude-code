@@ -156,7 +156,8 @@ describe('SessionHub', () => {
     hub!.handle({ type: 'setSpellcheck', on: true })
     hub!.handle({ type: 'setHiddenIndicators', hidden: ['cost', 3] })
     hub!.handle({ type: 'setDefaultModel', model: 'opus' })
-    expect(stored).toMatchObject({ theme: 'dark', spellcheck: true, hiddenIndicators: ['cost', '3'], model: 'opus' })
+    expect(stored).toMatchObject({ theme: 'dark', spellcheck: true, hiddenIndicators: ['cost', '3'], newTabModel: 'opus', model: '' })
+    expect(all('newTabDefaults').at(-1)).toMatchObject({ model: 'opus', startingModel: 'opus', unpinnedModel: '' })
     expect(find('theme')).toEqual({ type: 'theme', theme: 'dark', ideDark: true })
     expect(find('spellcheck')).toEqual({ type: 'spellcheck', on: true })
     expect(find('indicators')).toEqual({ type: 'indicators', hidden: ['cost', '3'] })
@@ -376,6 +377,88 @@ describe('SessionHub', () => {
     await waitFor(() => find('conversation', (m) => m.sessionId === 't1'))
     hub!.handle({ type: 'newSession', sessionId: 'f1', kind: 'branch', title: '', parentId: 't1', before: '99999999-9999-4999-8999-999999999999' })
     expect(find('error', (m) => m.sessionId === 'f1')).toEqual({ type: 'error', sessionId: 'f1', message: 'FORK_WHOLE' })
+  })
+
+  it('tells the page the model catalogue, the mode availability and the new-tab defaults when it opens', async () => {
+    make().handle({ type: 'ready' })
+    expect(await waitFor(() => find('models'))).toEqual({
+      type: 'models',
+      account: '',
+      models: [
+        { value: 'default', label: 'Default', description: 'Best', resolved: 'claude-x-5', fast: true },
+        { value: 'haiku', label: 'Haiku', description: 'Fast', resolved: 'claude-haiku-5', disabled: true },
+      ],
+    })
+    expect(await waitFor(() => find('modeAvailability'))).toEqual({ type: 'modeAvailability', bypassPermissions: true })
+    expect(find('newTabDefaults')).toMatchObject({ mode: 'manual', model: '', effort: '' })
+    expect(find('init')).toMatchObject({ settingSources: '' })
+  })
+
+  it('lists the project files for @, folders first marked, ignored folders left out', async () => {
+    fs.mkdirSync(path.join(project, 'src', 'deep'), { recursive: true })
+    fs.mkdirSync(path.join(project, 'node_modules', 'pkg'), { recursive: true })
+    fs.mkdirSync(path.join(project, '.git'), { recursive: true })
+    fs.writeFileSync(path.join(project, 'src', 'deep', 'a.ts'), '')
+    fs.writeFileSync(path.join(project, '.gitignore'), '')
+    fs.writeFileSync(path.join(project, 'node_modules', 'pkg', 'x.js'), '')
+    make().handle({ type: 'ready' })
+    expect(await waitFor(() => find('files'))).toEqual({ type: 'files', files: ['.gitignore', 'src/', 'src/deep/', 'src/deep/a.ts'] })
+  })
+
+  it('reports the context window after a turn, and keeps the last pick for new tabs', async () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+    expect(await waitFor(() => find('context'))).toEqual({ type: 'context', sessionId: 't1', used: 1234, max: 200000 })
+    hub!.handle({ type: 'setModel', sessionId: 't1', model: 'opus' })
+    hub!.handle({ type: 'setEffort', sessionId: 't1', effort: 'high' })
+    await waitFor(() => find('newTabDefaults', (m) => m.unpinnedModel === 'opus'))
+    expect(all('newTabDefaults').at(-1)).toMatchObject({ unpinnedModel: 'opus', unpinnedEffort: 'high', startingModel: 'opus' })
+  })
+
+  it('switches fast mode for one conversation and starts it that way', async () => {
+    const argsFile = path.join(home, 'args.jsonl')
+    process.env.FAKE_CLAUDE_ARGS = argsFile
+    try {
+      make().handle({ type: 'setFastMode', sessionId: 't1', on: true })
+      expect(find('fastMode')).toEqual({ type: 'fastMode', sessionId: 't1', on: true })
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+      const controls = fs.readFileSync(argsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as unknown[]).filter((l) => l[0] === 'control')
+      expect(controls).toContainEqual(['control', 'apply_flag_settings', { subtype: 'apply_flag_settings', settings: { fastMode: true } }])
+      hub!.handle({ type: 'setFastMode', sessionId: 't1', on: false })
+      await waitFor(() => (fs.readFileSync(argsFile, 'utf8').includes('"fastMode":false') ? true : undefined))
+    } finally {
+      delete process.env.FAKE_CLAUDE_ARGS
+    }
+  })
+
+  it('starts conversations with the settings layers chosen for the project', async () => {
+    const argsFile = path.join(home, 'args.jsonl')
+    process.env.FAKE_CLAUDE_ARGS = argsFile
+    fs.mkdirSync(path.join(project, '.claude'), { recursive: true })
+    fs.writeFileSync(path.join(project, '.claude', 'settings.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://x', OTHER: 'y' }, permissions: { defaultMode: 'plan' } }))
+    let stored: { settingSources?: string } | undefined
+    try {
+      make({ projectStore: { get: () => stored, set: (value) => (stored = value) } }).handle({ type: 'askSettingSources' })
+      expect(await waitFor(() => find('settingSources'))).toEqual({ type: 'settingSources', value: '', repository: ['ANTHROPIC_BASE_URL'], supported: true })
+      expect(find('newTabDefaults')).toBeUndefined()
+      hub!.handle({ type: 'setSettingSources', value: 'user' })
+      expect(stored).toEqual({ settingSources: 'user' })
+      // The project's defaultMode is no longer read.
+      expect(all('newTabDefaults').at(-1)).toMatchObject({ mode: 'manual' })
+      hub!.handle({ type: 'setSettingSources', value: 'nonsense --evil' })
+      expect(stored).toEqual({ settingSources: '' })
+      expect(all('newTabDefaults').at(-1)).toMatchObject({ mode: 'plan' })
+
+      hub!.handle({ type: 'setSettingSources', value: 'user,project' })
+      await waitFor(() => find('modeAvailability'))
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+      const launch = fs.readFileSync(argsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]).find((a) => a.includes('--print'))!
+      expect(launch.slice(launch.indexOf('--setting-sources'), launch.indexOf('--setting-sources') + 2)).toEqual(['--setting-sources', 'user,project'])
+      expect(launch).toContain('--allow-dangerously-skip-permissions')
+    } finally {
+      delete process.env.FAKE_CLAUDE_ARGS
+    }
   })
 
   it('logs what it does not handle yet', () => {

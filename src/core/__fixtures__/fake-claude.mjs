@@ -10,12 +10,23 @@ import * as readline from 'node:readline'
 const args = process.argv.slice(2)
 if (process.env.FAKE_CLAUDE_ARGS) fs.appendFileSync(process.env.FAKE_CLAUDE_ARGS, JSON.stringify(args) + '\n')
 
-const out = (value) => process.stdout.write((typeof value === 'string' ? value : JSON.stringify(value)) + '\n')
+// While an event is being written in two halves, every other line waits: the real CLI writes whole lines.
+let held
+const out = (value) => {
+  const line = (typeof value === 'string' ? value : JSON.stringify(value)) + '\n'
+  if (held) held.push(line)
+  else process.stdout.write(line)
+}
 const words = args.filter((arg) => !arg.startsWith('-')).join(' ')
 
 if (process.env.FAKE_CLAUDE_FAIL && words.startsWith(process.env.FAKE_CLAUDE_FAIL)) {
   process.stderr.write(`fake failure: ${words}\n`)
   process.exit(1)
+}
+
+if (args[0] === '--help') {
+  out('Usage: claude [options]\n  --setting-sources <sources>  Comma-separated list\n  --allow-dangerously-skip-permissions  Enable bypass')
+  process.exit(0)
 }
 
 if (args[0] === 'auth' && args[1] === 'status') {
@@ -65,6 +76,7 @@ lines.on('line', (line) => {
   const message = JSON.parse(line)
   if (message.type === 'control_request') {
     const subtype = message.request.subtype
+    if (process.env.FAKE_CLAUDE_ARGS) fs.appendFileSync(process.env.FAKE_CLAUDE_ARGS, JSON.stringify(['control', subtype, message.request]) + '\n')
     if (subtype === 'get_usage') {
       out({
         type: 'control_response',
@@ -77,6 +89,25 @@ lines.on('line', (line) => {
           },
         },
       })
+    } else if (subtype === 'list_models') {
+      out({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: message.request_id,
+          response: {
+            models: [
+              { value: 'default', resolvedModel: 'claude-x-5', displayName: 'Default', description: 'Best', supportsFastMode: true },
+              { value: 'haiku', resolvedModel: 'claude-haiku-5', displayName: 'Haiku', description: 'Fast', disabled: true },
+            ],
+            safeMode: args.includes('--safe-mode'),
+          },
+        },
+      })
+    } else if (subtype === 'get_context_usage') {
+      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { totalTokens: 1234, maxTokens: 200000 } } })
+    } else if (subtype === 'apply_flag_settings') {
+      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: {} } })
     } else if (subtype === 'side_question') {
       const question = message.request.question
       out({ type: 'system', subtype: 'control_request_progress', request_id: message.request_id, status: 'started' })
@@ -160,9 +191,13 @@ lines.on('line', (line) => {
   }
   // Split one event over two writes, as a pipe may.
   const event = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `echo: ${text}` }] } })
+  held = []
   process.stdout.write(event.slice(0, 10))
   setTimeout(() => {
     process.stdout.write(event.slice(10) + '\n')
+    const waiting = held
+    held = undefined
+    for (const line of waiting) process.stdout.write(line)
     out({ type: 'result', subtype: 'success', session_id: session })
   }, 20)
 })

@@ -9,6 +9,7 @@ import { SessionHub } from './core/SessionHub'
  */
 const SETTINGS_KEY = 'codeside.settings'
 const TABS_KEY = 'codeside.tabs'
+const PROJECT_KEY = 'codeside.project'
 /** Keys used while the extension was called CC Panel: read once so nothing set before the rename is lost. */
 const OLD_SETTINGS_KEY = 'ccPanel.settings'
 const OLD_TABS_KEY = 'ccPanel.tabs'
@@ -71,6 +72,10 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
       store: {
         get: () => this.context.globalState.get(SETTINGS_KEY) ?? this.context.globalState.get(OLD_SETTINGS_KEY),
         set: (value) => void this.context.globalState.update(SETTINGS_KEY, value),
+      },
+      projectStore: {
+        get: () => this.context.workspaceState.get(PROJECT_KEY),
+        set: (value) => void this.context.workspaceState.update(PROJECT_KEY, value),
       },
       // Open tabs and drafts belong to this project, so they live in the workspace's own state.
       tabStore: {

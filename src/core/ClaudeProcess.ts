@@ -21,6 +21,15 @@ export interface ClaudeProcessOptions {
    * that conversation it ends on (`--resume-session-at`) - absent for all of it.
    */
   fork?: { from: string; at?: string }
+  /** Which settings layers to load (`--setting-sources`); absent loads them all. */
+  settingSources?: string
+  /** Lets the conversation switch into "no questions" on the fly; only for a CLI that knows the flag. */
+  allowBypass?: boolean
+  /**
+   * A one-off process for a single control request (the model catalogue before any conversation): no
+   * hooks, MCP servers or skills to bring up, and nothing it could ask a person about.
+   */
+  ping?: boolean
   onEvent: (event: Record<string, unknown>) => void
   onStderr: (text: string) => void
   onExit: (code: number) => void
@@ -57,6 +66,9 @@ export class ClaudeProcess {
       // Permission questions come to us over the same stream, as control_request lines (see Permissions.ts).
       '--permission-prompt-tool', 'stdio',
     ]
+    if (options.ping) args.push('--safe-mode', '--permission-mode', 'bypassPermissions')
+    if (options.settingSources) args.push('--setting-sources', options.settingSources)
+    if (options.allowBypass) args.push('--allow-dangerously-skip-permissions')
     if (options.model) args.push('--model', options.model)
     // 'auto' leaves the choice to the CLI; 'ultracode' starts on xhigh and is switched on live (effortSettings).
     if (options.effort && options.effort !== 'auto') args.push('--effort', options.effort === 'ultracode' ? 'xhigh' : options.effort)
