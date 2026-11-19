@@ -1,7 +1,10 @@
 import { execFile } from 'node:child_process'
+import { parseUsage } from './Usage'
+import { AlertThrottle, SOUND_FILES } from './Sounds'
 import * as path from 'node:path'
 import { ClaudeProcess } from './ClaudeProcess'
-import { listConversations, readPage, transcriptFile } from './History'
+import { conversationFiles, listConversations, readPage, transcriptFile } from './History'
+import { scanCommands } from './Commands'
 import { type EditorSnapshot, descriptor, reminder } from './EditorContext'
 import { Settings, type SettingsStore } from './Settings'
 import {
@@ -33,6 +36,11 @@ export interface HubOptions {
   log: (line: string) => void
   /** Where settings are kept between restarts; in memory only when absent. */
   store?: SettingsStore
+  /**
+   * Where this project's open tabs and drafts are kept between restarts (VSCode's workspaceState), so
+   * they come back when the project is opened again.
+   */
+  tabStore?: { get(): SavedTabs | undefined; set(value: SavedTabs): void }
   /** What only the editor can do. Optional so the hub runs without VSCode in tests. */
   editor?: {
     /** Whether the editor's colour theme is dark, for the panel's "as in the editor" theme. */
@@ -43,11 +51,21 @@ export interface HubOptions {
     monoFamily: () => string
     /** What the editor shows right now, or undefined when no file the agent can read is open. */
     snapshot: () => EditorSnapshot | undefined
+    /** Runs a command in a terminal the person can see; resolves when that terminal is closed. */
+    runInTerminal: (name: string, command: string, args: string[]) => Promise<void>
+    /** Remembers the path to the CLI given by hand (the ccPanel.claudePath setting). */
+    setExecutablePath: (path: string) => Promise<void>
+    /** Moves files or folders to the system trash. */
+    trash: (paths: string[]) => Promise<void>
     /** Writes unsaved files to disk, so the agent reads what is on screen. */
     saveAll: () => Promise<void>
     openFile: (filePath: string, line?: number, column?: number) => void
     openExternal: (url: string) => void
     clipboardWrite: (text: string) => void
+    /** Whether the person is not looking at the panel: VSCode's window is not in front or the panel is hidden. */
+    isAway: () => boolean
+    /** Plays one of the panel's sound files (see Sounds.ts) at a volume from 0 to 100. */
+    playSound: (file: string, volume: number) => void
   }
 }
 
@@ -55,14 +73,18 @@ type Message = Record<string, unknown> & { type?: string }
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 
+export interface SavedTabs {
+  tabs: { id: string; title: string; conversationId?: string; model: string; effort: string; mode: string }[]
+  activeTab: string
+  drafts: Record<string, unknown>
+}
+
 interface Tab {
   id: string
   title: string
   conversationId?: string
   process?: ClaudeProcess
   status: 'idle' | 'running'
-  /** A setting changed during a turn: restart the CLI on the same conversation once it ends. */
-  restartAfterTurn?: boolean
   model: string
   effort: string
   mode: string
@@ -75,10 +97,46 @@ export class SessionHub {
   private readonly permissions = new Map<string, { tab: Tab; request: ToolPermission }>()
   private readonly plans = new Map<string, { tab: Tab; request: ToolPermission }>()
   private readonly asks = new Map<string, { tab: Tab; request: ToolPermission }>()
+  private readonly alertThrottle = new AlertThrottle()
   private readonly settings: Settings
+  private executable: string
+  private drafts: Record<string, unknown> = {}
 
   constructor(private readonly options: HubOptions) {
     this.settings = new Settings(options.store)
+    this.executable = options.executable
+    this.restoreTabs()
+  }
+
+  /**
+   * The tabs open when the project was last closed come back, drafts included - not their processes:
+   * each conversation starts its CLI again on its next message, with --resume.
+   */
+  private restoreTabs(): void {
+    if (this.settings.value.restoreTabs === false) return
+    const saved = this.options.tabStore?.get()
+    if (!saved) return
+    for (const tab of saved.tabs) {
+      this.tabs.set(tab.id, { ...tab, status: 'idle' })
+    }
+    this.activeTab = saved.activeTab
+    this.drafts = saved.drafts ?? {}
+  }
+
+  /** Written on every change, so a crash loses nothing either. */
+  private saveTabs(): void {
+    this.options.tabStore?.set({
+      tabs: [...this.tabs.values()].map(({ id, title, conversationId, model, effort, mode }) => ({
+        id,
+        title,
+        conversationId,
+        model,
+        effort,
+        mode,
+      })),
+      activeTab: this.activeTab,
+      drafts: this.drafts,
+    })
   }
 
   /** The open file or the selection changed: the chip next to the input field follows. */
@@ -118,6 +176,12 @@ export class SessionHub {
         return
       case 'tabShown':
         this.activeTab = sessionId
+        this.saveTabs()
+        return
+      case 'saveDraft':
+        if (message.draft) this.drafts[sessionId] = message.draft
+        else delete this.drafts[sessionId]
+        this.saveTabs()
         return
       case 'permissionDecision':
         this.decide(str(message.id), str(message.decision))
@@ -132,7 +196,25 @@ export class SessionHub {
         this.dismissAsk(str(message.id))
         return
       case 'history':
-        this.options.post({ type: 'history', conversations: this.history() })
+        this.options.post(this.historyMessage())
+        return
+      case 'refreshUsage': {
+        const tab = this.tabs.get(sessionId) ?? this.tabs.get(this.activeTab)
+        if (tab) void this.refreshUsage(tab)
+        return
+      }
+      case 'checkAuth':
+        void this.sendAuth()
+        return
+      case 'login':
+      case 'logout':
+        void this.signIn(message.type)
+        return
+      case 'setExecutablePath':
+        void this.setExecutablePath(str(message.path))
+        return
+      case 'deleteConversation':
+        void this.deleteConversation(str(message.id))
         return
       case 'resumeSession':
         this.resume(sessionId, str(message.conversationId), str(message.title))
@@ -238,13 +320,31 @@ export class SessionHub {
       // Pointer shape and usage counters only matter to the JetBrains browser; nothing to do here.
       case 'cursor':
       case 'stat':
+        return
       case 'sound':
+        this.playSound(message)
         return
       case 'trace':
         this.options.log(`page: ${String(message.message)}`)
         return
       default:
         this.options.log(`not handled yet: ${JSON.stringify(message).slice(0, 300)}`)
+    }
+  }
+
+  /** A sound the page asked for: heard unless the person is looking at the very tab it is about. */
+  private playSound(message: Record<string, unknown>): void {
+    const sound = str(message.sound)
+    const file = SOUND_FILES[sound]
+    const volume = typeof message.volume === 'number' ? message.volume : 100
+    const editor = this.options.editor
+    if (!file || !editor || volume <= 0) return
+    if (message.onlyIfAway === true && !editor.isAway()) return
+    if (!this.alertThrottle.allow(sound, Date.now())) return
+    editor.playSound(file, volume)
+    // The open tab lights up too when it called someone who was away (see the calledAway message).
+    if (message.onlyIfAway === true && typeof message.sessionId === 'string') {
+      this.options.post({ type: 'calledAway', sessionId: message.sessionId, sound })
     }
   }
 
@@ -274,7 +374,46 @@ export class SessionHub {
       ...(this.settings.value.customModels ? [{ type: 'customModels', models: this.settings.value.customModels }] : []),
       this.sessionsMessage(),
       { type: 'activeTab', sessionId: this.activeTab },
+      { type: 'drafts', drafts: this.drafts },
+      ...[...this.tabs.values()].map((tab) => ({ type: 'sessionTitle', sessionId: tab.id, title: tab.title })),
     ])
+    this.replayTabs()
+    this.sendCommandHints()
+    void this.sendProject()
+  }
+
+  /** The slash commands on disk, for the suggestions under `/` before a conversation has named its own. */
+  private sendCommandHints(): void {
+    try {
+      const hints = scanCommands(this.options.cwd)
+      this.options.post([
+        { type: 'commandHints', hints },
+        { type: 'commands', commands: Object.keys(hints) },
+      ])
+    } catch (error) {
+      this.options.log(`slash commands could not be read: ${String(error)}`)
+    }
+  }
+
+  /**
+   * Every tab's conversation, played into its feed when the page (re)appears: after a restart, and after
+   * the webview was rebuilt. The feed lives in the page; the transcript on disk is its source of truth.
+   */
+  private replayTabs(): void {
+    for (const tab of this.tabs.values()) {
+      const sessionId = tab.id
+      const file = tab.conversationId ? transcriptFile(this.options.cwd, tab.conversationId) : undefined
+      if (!file) continue
+      const page = readPage(file)
+      this.options.post([
+        { type: 'conversation', sessionId, conversationId: tab.conversationId },
+        ...(tab.model ? [{ type: 'model', sessionId, model: tab.model, applied: true, born: true }] : []),
+        { type: 'restoreStarted', sessionId, from: 0 },
+        ...page.events.map((event) => ({ type: 'agent', sessionId, event, replay: true })),
+        { type: 'restoreFinished', sessionId, upTo: page.events.length },
+        { type: 'replayFinished', sessionId, ...(page.cursor ? { cursor: page.cursor } : {}) },
+      ])
+    }
   }
 
   private prompt(sessionId: string, message: Message): void {
@@ -316,31 +455,46 @@ export class SessionHub {
   }
 
   /**
-   * Model, effort or mode changed for one tab. The new value takes effect when the CLI is next started
-   * for it; a running process is restarted on the same conversation once its turn is over.
-   * (The original applied some of these live through slash commands; that comes later.)
+   * Model, effort or mode changed for one tab - applied to the running CLI at once, over its control
+   * channel, as the original does (set_model, apply_flag_settings, set_permission_mode). With no process
+   * up, the value simply goes along as a flag when it starts.
    */
   private change(sessionId: string, key: 'mode' | 'model' | 'effort', value: string): void {
     const tab = this.tab(sessionId)
-    // The mode can be switched on a live process, without losing anything.
     if (key === 'mode') {
       this.applyMode(tab, value)
       return
     }
-    tab[key] = value
-    if (tab.process && tab.status === 'idle') {
-      tab.process.kill()
-      tab.process = undefined
-    } else if (tab.process) {
-      tab.restartAfterTurn = true
+    if (key === 'effort') {
+      tab.effort = value
+      void tab.process?.control('apply_flag_settings', { settings: ClaudeProcess.effortSettings(value) })
+      this.options.post({ type: 'effort', sessionId, effort: value })
+      this.saveTabs()
+      return
     }
-    if (key === 'effort') this.options.post({ type: 'effort', sessionId, effort: value })
-    else this.options.post({ type: key, sessionId, [key]: value, applied: true })
+    const previous = tab.model
+    tab.model = value
+    this.saveTabs()
+    if (!tab.process) {
+      this.options.post({ type: 'model', sessionId, model: value, applied: true })
+      return
+    }
+    void tab.process.control('set_model', { model: value || 'default' }).then((answer) => {
+      if (answer) {
+        this.options.post({ type: 'model', sessionId, model: value, applied: true })
+      } else {
+        // Refused (or no answer): back to the model that works, so a restart does not bring the failed one up.
+        tab.model = previous
+        this.saveTabs()
+        this.options.post({ type: 'model', sessionId, model: previous, applied: false, error: 'The model could not be switched.' })
+      }
+    })
   }
 
   private close(sessionId: string): void {
     this.tabs.get(sessionId)?.process?.kill()
     this.tabs.delete(sessionId)
+    delete this.drafts[sessionId]
     this.options.post(this.sessionsMessage())
   }
 
@@ -349,7 +503,7 @@ export class SessionHub {
   private start(tab: Tab): ClaudeProcess {
     this.options.log(`starting claude for ${tab.id}`)
     const process = new ClaudeProcess({
-      executable: this.options.executable,
+      executable: this.executable,
       cwd: this.options.cwd,
       model: tab.model,
       effort: tab.effort,
@@ -381,12 +535,16 @@ export class SessionHub {
       this.withdraw(str(event.request_id))
       return
     }
-    if (event.type === 'control_response') return
+    if (event.type === 'control_response') {
+      tab.process?.handleControlResponse(event)
+      return
+    }
 
     if (event.type === 'system' && event.subtype === 'init' && typeof event.session_id === 'string') {
       if (tab.conversationId !== event.session_id) {
         tab.conversationId = event.session_id
         this.options.post({ type: 'conversation', sessionId: tab.id, conversationId: event.session_id })
+        this.saveTabs()
       }
     }
 
@@ -395,15 +553,93 @@ export class SessionHub {
 
     if (event.type === 'result') {
       this.setStatus(tab, 'idle')
-      if (tab.restartAfterTurn) {
-        tab.restartAfterTurn = false
-        tab.process?.kill()
-        tab.process = undefined
-      }
+      // After every turn: the subscription windows and the context window size, and the branch.
+      void this.refreshUsage(tab)
+      void this.sendProject()
     }
   }
 
   // --- History --------------------------------------------------------------------
+
+  // --- Status line ------------------------------------------------------------------
+
+  /** Asks the running CLI for its usage figures; nothing to ask when no process is up. */
+  private async refreshUsage(tab: Tab): Promise<void> {
+    const answer = await tab.process?.control('get_usage')
+    if (!answer) return
+    // account '' is the CLI's ordinary sign-in: the panel files subscription windows by account.
+    this.options.post({ type: 'usage', account: '', ...parseUsage(answer) })
+  }
+
+  /** The Git branch for the line under the input field. */
+  private sendProject(): Promise<void> {
+    return new Promise((resolve) => {
+      execFile('git', ['branch', '--show-current'], { cwd: this.options.cwd, timeout: 5_000 }, (error, stdout) => {
+        const branch = error ? '' : stdout.trim()
+        this.options.post({ type: 'project', ...(branch ? { gitBranch: branch } : {}) })
+        resolve()
+      })
+    })
+  }
+
+  // --- Sign-in ----------------------------------------------------------------------
+
+  private async sendAuth(): Promise<void> {
+    this.options.post({ type: 'auth', ...(await this.authStatus()) })
+  }
+
+  /**
+   * Sign-in and sign-out run the CLI's own `claude auth login|logout` in a terminal, where the browser
+   * hand-off and any question it asks can happen. When the terminal closes, the panel is told again.
+   *
+   * A process reads its credentials once, at start: one that met an expired sign-in would meet it again.
+   * So every idle conversation is let go here and comes back on the next message, on the same transcript.
+   */
+  private async signIn(action: 'login' | 'logout'): Promise<void> {
+    if (!this.options.editor) return
+    await this.options.editor.runInTerminal(
+      action === 'login' ? 'Claude sign-in' : 'Claude sign-out',
+      this.executable,
+      ['auth', action],
+    )
+    for (const tab of this.tabs.values()) {
+      if (tab.process && tab.status === 'idle') {
+        const old = tab.process
+        tab.process = undefined
+        old.kill()
+      }
+    }
+    await this.sendAuth()
+  }
+
+  private async setExecutablePath(path: string): Promise<void> {
+    await this.options.editor?.setExecutablePath(path)
+    this.executable = path || 'claude'
+    await this.sendAuth()
+  }
+
+  private historyMessage(): Message {
+    return { type: 'history', conversations: this.history(), canDelete: Boolean(this.options.editor) }
+  }
+
+  /** A past conversation into the system trash - refused while a tab holds it. */
+  private async deleteConversation(id: string): Promise<void> {
+    const open = [...this.tabs.values()].some((tab) => tab.conversationId === id)
+    let outcome: 'trashed' | 'open' | 'refused' = 'trashed'
+    if (open) {
+      outcome = 'open'
+    } else {
+      try {
+        const files = conversationFiles(this.options.cwd, id)
+        if (files.length > 0) await this.options.editor?.trash(files)
+      } catch (error) {
+        this.options.log(`could not move conversation ${id} to the trash: ${String(error)}`)
+        outcome = 'refused'
+      }
+    }
+    this.options.post({ type: 'historyDeleted', id, outcome })
+    this.options.post(this.historyMessage())
+  }
 
   private history(): ReturnType<typeof listConversations> {
     try {
@@ -443,6 +679,12 @@ export class SessionHub {
       return
     }
     const page = readPage(file)
+    // The conversation goes on with the model it was had with, not the panel's default: its messages
+    // were sized for that model's context window.
+    if (page.model) {
+      tab.model = page.model
+      this.options.post({ type: 'model', sessionId, model: page.model, applied: true, born: true })
+    }
     this.options.post([
       { type: 'restoreStarted', sessionId, from: 0 },
       ...page.events.map((event) => ({ type: 'agent', sessionId, event, replay: true })),
@@ -658,6 +900,7 @@ export class SessionHub {
   }
 
   private sessionsMessage(): Message {
+    this.saveTabs()
     return {
       type: 'sessions',
       sessions: [...this.tabs.values()].map((tab) => ({
@@ -674,22 +917,23 @@ export class SessionHub {
   }
 
   /** `claude auth status --json`, which tells whether the CLI is installed and signed in. */
-  private authStatus(): Promise<{ installed: boolean; loggedIn: boolean; email?: string }> {
+  private authStatus(): Promise<{ installed: boolean; loggedIn: boolean; email?: string; executablePath?: string }> {
     return new Promise((resolve) => {
       execFile(
-        this.options.executable,
+        this.executable,
         ['auth', 'status', '--json'],
         { timeout: 15_000, cwd: this.options.cwd, shell: process.platform === 'win32' },
         (error, stdout) => {
+          const executablePath = this.executable !== 'claude' ? { executablePath: this.executable } : {}
           if (error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
-            resolve({ installed: false, loggedIn: false })
+            resolve({ installed: false, loggedIn: false, ...executablePath })
             return
           }
           try {
             const status = JSON.parse(stdout) as { loggedIn?: boolean; email?: string }
-            resolve({ installed: true, loggedIn: Boolean(status.loggedIn), email: status.email })
+            resolve({ installed: true, loggedIn: Boolean(status.loggedIn), email: status.email, ...executablePath })
           } catch {
-            resolve({ installed: true, loggedIn: false })
+            resolve({ installed: true, loggedIn: false, ...executablePath })
           }
         },
       )

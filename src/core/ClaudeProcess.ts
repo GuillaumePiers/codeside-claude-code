@@ -26,6 +26,9 @@ export const cliMode = (mode: string): string => (mode === 'manual' ? 'default' 
 export class ClaudeProcess {
   private readonly child: ChildProcessWithoutNullStreams
   private pending = ''
+  /** Our own control requests waiting for the CLI's answer, by request id. */
+  private readonly awaiting = new Map<string, (response: Record<string, unknown> | undefined) => void>()
+  private nextRequest = 0
 
   constructor(options: ClaudeProcessOptions) {
     const args = [
@@ -38,7 +41,8 @@ export class ClaudeProcess {
       '--permission-prompt-tool', 'stdio',
     ]
     if (options.model) args.push('--model', options.model)
-    if (options.effort) args.push('--effort', options.effort)
+    // 'auto' leaves the choice to the CLI; 'ultracode' starts on xhigh and is switched on live (effortSettings).
+    if (options.effort && options.effort !== 'auto') args.push('--effort', options.effort === 'ultracode' ? 'xhigh' : options.effort)
     if (options.mode) args.push('--permission-mode', cliMode(options.mode))
     if (options.resume) args.push('--resume', options.resume)
 
@@ -95,9 +99,50 @@ export class ClaudeProcess {
     return this.send({ type: 'user', ...(uuid ? { uuid } : {}), message: { role: 'user', content } })
   }
 
+  /**
+   * Asks the CLI something over the control channel (get_usage, for one). Resolves with its answer, or
+   * undefined on an error or after `timeoutMs`: a forgotten answer must not hang anything.
+   */
+  control(subtype: string, request: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<Record<string, unknown> | undefined> {
+    const requestId = `cc-${subtype}-${++this.nextRequest}`
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.awaiting.delete(requestId)
+        resolve(undefined)
+      }, timeoutMs)
+      this.awaiting.set(requestId, (response) => {
+        clearTimeout(timer)
+        resolve(response)
+      })
+      if (!this.send({ type: 'control_request', request_id: requestId, request: { subtype, ...request } })) {
+        this.awaiting.delete(requestId)
+        clearTimeout(timer)
+        resolve(undefined)
+      }
+    })
+  }
+
+  /** The CLI answered one of our control requests; returns whether it was ours. */
+  handleControlResponse(event: Record<string, unknown>): boolean {
+    const response = event.response as Record<string, unknown> | undefined
+    const requestId = typeof response?.request_id === 'string' ? response.request_id : ''
+    const waiter = this.awaiting.get(requestId)
+    if (!waiter) return false
+    this.awaiting.delete(requestId)
+    waiter(response?.subtype === 'success' ? ((response.response as Record<string, unknown>) ?? {}) : undefined)
+    return true
+  }
+
   /** Answers one control_request from the CLI (a permission question). */
   respond(requestId: string, response: Record<string, unknown>): boolean {
     return this.send({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } })
+  }
+
+  /** The settings that carry an effort level, the way the original applied them (effortSettings). */
+  static effortSettings(effort: string): Record<string, unknown> {
+    if (effort === 'ultracode') return { effortLevel: 'xhigh', ultracode: true }
+    if (effort === 'auto') return { effortLevel: null, ultracode: false }
+    return { effortLevel: effort, ultracode: false }
   }
 
   /** Changes the permission mode of the running process without restarting it. */

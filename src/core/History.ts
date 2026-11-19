@@ -170,6 +170,8 @@ const replayEvent = (line: string): Record<string, unknown> | undefined => {
 
 export interface Page {
   events: Record<string, unknown>[]
+  /** The model the conversation last answered on, for reopening it on the same one; '' when unknown. */
+  model: string
   /** The uuid of the first event of this page when there is more above it; undefined at the beginning. */
   cursor?: string
 }
@@ -180,10 +182,27 @@ export interface Page {
  */
 export const readPage = (file: string, before?: string, pageSize = 200): Page => {
   const all: Record<string, unknown>[] = []
+  // The model: the last answer's signature, and the CLI's own record of the model id, which alone
+  // carries a context-window label such as [1m] (see modelIdentity in ClaudeHistory.kt).
+  let signature = ''
+  let identity = ''
   for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    if (line.includes('"type":"assistant"')) {
+      const model = /"model":"([^"]+)"/.exec(line)?.[1]
+      if (model && !model.startsWith('<')) signature = model
+    } else if (line.includes('"type":"attachment"') && line.includes('"modelId"')) {
+      try {
+        const attachment = JSON.parse(line).attachment
+        if (attachment?.type === 'model' && attachment.identity?.modelId) identity = String(attachment.identity.modelId)
+      } catch {
+        // Not a model record after all.
+      }
+    }
     const event = replayEvent(line)
     if (event) all.push(event)
   }
+  const bare = (id: string): string => id.replace(/\[[^\]]*\]$/, '')
+  const model = !signature ? identity : !identity ? signature : bare(identity) === signature ? identity : signature
   let end = all.length
   if (before) {
     const index = all.findIndex((event) => event.uuid === before)
@@ -192,5 +211,15 @@ export const readPage = (file: string, before?: string, pageSize = 200): Page =>
   const start = Math.max(0, end - pageSize)
   const events = all.slice(start, end)
   const cursor = start > 0 && typeof events[0]?.uuid === 'string' ? (events[0].uuid as string) : undefined
-  return { events, cursor }
+  return { events, cursor, model }
+}
+
+/** Moves a conversation's transcript (and the folder of the same name beside it) to the trash. */
+export const conversationFiles = (workingDirectory: string, id: string): string[] => {
+  // Only a plain id: nothing in it may climb out of the folder.
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) return []
+  const file = transcriptFile(workingDirectory, id)
+  if (!file) return []
+  const beside = path.join(path.dirname(file), id)
+  return fs.existsSync(beside) ? [file, beside] : [file]
 }

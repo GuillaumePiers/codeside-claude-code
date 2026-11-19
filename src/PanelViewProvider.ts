@@ -8,6 +8,7 @@ import { SessionHub } from './core/SessionHub'
  * connects it to the SessionHub, which runs the `claude` CLI.
  */
 const SETTINGS_KEY = 'ccPanel.settings'
+const TABS_KEY = 'ccPanel.tabs'
 
 /** The open file and selection, as the agent will be told about them; undefined for a file it cannot read. */
 const editorSnapshot = (): EditorSnapshot | undefined => {
@@ -65,12 +66,42 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
         get: () => this.context.globalState.get(SETTINGS_KEY),
         set: (value) => void this.context.globalState.update(SETTINGS_KEY, value),
       },
+      // Open tabs and drafts belong to this project, so they live in the workspace's own state.
+      tabStore: {
+        get: () => this.context.workspaceState.get(TABS_KEY),
+        set: (value) => void this.context.workspaceState.update(TABS_KEY, value),
+      },
       editor: {
         isDark: () =>
           vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.Dark ||
           vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.HighContrast,
         language: () => vscode.env.language,
         snapshot: () => editorSnapshot(),
+        runInTerminal: (name, command, args) =>
+          new Promise<void>((resolve) => {
+            const terminal = vscode.window.createTerminal({
+              name,
+              shellPath: command,
+              shellArgs: args,
+              cwd: vscode.workspace.workspaceFolders?.[0]?.uri,
+            })
+            terminal.show()
+            const closed = vscode.window.onDidCloseTerminal((which) => {
+              if (which !== terminal) return
+              closed.dispose()
+              resolve()
+            })
+          }),
+        setExecutablePath: async (path) => {
+          await vscode.workspace
+            .getConfiguration('ccPanel')
+            .update('claudePath', path, vscode.ConfigurationTarget.Global)
+        },
+        trash: async (paths) => {
+          for (const p of paths) {
+            await vscode.workspace.fs.delete(vscode.Uri.file(p), { recursive: true, useTrash: true })
+          }
+        },
         saveAll: async () => {
           await vscode.workspace.saveAll(false)
         },
@@ -82,6 +113,9 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
         openFile: (filePath, line, column) => void this.openFile(filePath, line, column),
         openExternal: (url) => void vscode.env.openExternal(vscode.Uri.parse(url)),
         clipboardWrite: (text) => void vscode.env.clipboard.writeText(text),
+        isAway: () => !view.visible || !vscode.window.state.focused,
+        // The extension host cannot play audio, so the page plays the file from its own build folder.
+        playSound: (file, volume) => void view.webview.postMessage({ ccPanelSound: file, volume }),
       },
     })
     this.hub = hub

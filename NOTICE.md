@@ -9,7 +9,8 @@ The original software is licensed under the Elastic License 2.0 (see LICENSE),
 whose copyright and license notices are kept unchanged. The interface in
 `webview/` comes from the original project; the changes made for VSCode are:
 
-- `webview/src/vscodeHost.ts` (new): connects the interface to a VSCode webview.
+- `webview/src/vscodeHost.ts` (new): connects the interface to a VSCode webview and plays alert sounds.
+- `webview/public/sounds/` (added): the alert sounds, served with the page.
 - `webview/src/bridge.ts`: loads the file above.
 - `webview/index.html`, `webview/package.json`: page title and package name.
 - `webview/src/components/Splash.tsx`: CC Panel name and mark instead of the original logo.
