@@ -74,7 +74,7 @@ export const uk: Dict = {
       tagline: 'підказки просто на співбесіді',
     },
 
-    footer: 'Amazing Claude Code GUI',
+    footer: 'Codeside · based on Amazing Claude Code GUI by Maksim Zolotoi',
   },
 
   settings: {
@@ -1187,7 +1187,7 @@ export const uk: Dict = {
     tip: 'Підтримати донатом',
     tipSub: 'На Ko-fi, разово або щомісяця',
     shareText:
-      'Глянь Amazing Claude Code GUI - Claude Code нормальною панеллю просто в IDE від JetBrains: https://plugins.jetbrains.com/plugin/33255-amazing-claude-code',
+      'Глянь Codeside - чат-інтерфейс для Claude Code у VSCode',
   },
 
   login: {

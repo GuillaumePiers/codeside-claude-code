@@ -76,7 +76,7 @@ export const ja: Dict = {
       tagline: 'リアルタイム面接コパイロット',
     },
 
-    footer: 'Amazing Claude Code GUI',
+    footer: 'Codeside · based on Amazing Claude Code GUI by Maksim Zolotoi',
   },
 
   settings: {
@@ -1068,7 +1068,7 @@ export const ja: Dict = {
     tip: 'チップを贈る',
     tipSub: 'Ko-fi で、1回でも毎月でも',
     shareText:
-      'Amazing Claude Code GUI、いいですよ - JetBrains の IDE の中に、Claude Code をちゃんとしたパネルとして置けます：https://plugins.jetbrains.com/plugin/33255-amazing-claude-code',
+      'Codeside、いいですよ - VSCode で使える Claude Code のチャット画面です',
   },
 
   login: {

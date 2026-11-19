@@ -1,0 +1,221 @@
+import * as fs from 'node:fs'
+import * as vscode from 'vscode'
+import { type EditorSnapshot, MAX_SELECTION_CHARS } from './core/EditorContext'
+import { SessionHub } from './core/SessionHub'
+
+/**
+ * Hosts the original React interface (built into webview/dist) inside a VSCode side panel and
+ * connects it to the SessionHub, which runs the `claude` CLI.
+ */
+const SETTINGS_KEY = 'codeside.settings'
+const TABS_KEY = 'codeside.tabs'
+/** Keys used while the extension was called CC Panel: read once so nothing set before the rename is lost. */
+const OLD_SETTINGS_KEY = 'ccPanel.settings'
+const OLD_TABS_KEY = 'ccPanel.tabs'
+
+/** The open file and selection, as the agent will be told about them; undefined for a file it cannot read. */
+const editorSnapshot = (): EditorSnapshot | undefined => {
+  const editor = vscode.window.activeTextEditor
+  if (!editor || editor.document.uri.scheme !== 'file') return undefined
+  const document = editor.document
+  const path = vscode.workspace.asRelativePath(document.uri, false)
+  const name = document.uri.path.split('/').pop() ?? path
+  const selection = editor.selection
+  if (selection.isEmpty) return { path, name }
+  const endLine = selection.end.character === 0 && selection.end.line > selection.start.line
+    ? selection.end.line - 1
+    : selection.end.line
+  const text = document.getText(selection)
+  return {
+    path,
+    name,
+    selection: {
+      startLine: selection.start.line + 1,
+      endLine: endLine + 1,
+      ...(text.length <= MAX_SELECTION_CHARS ? { text } : {}),
+    },
+  }
+}
+
+export class PanelViewProvider implements vscode.WebviewViewProvider {
+  static readonly viewId = 'codeside.panel'
+
+  private hub?: SessionHub
+
+  constructor(
+    private readonly context: vscode.ExtensionContext,
+    private readonly log: vscode.OutputChannel,
+  ) {}
+
+  resolveWebviewView(view: vscode.WebviewView): void {
+    const dist = vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist')
+
+    view.webview.options = {
+      enableScripts: true,
+      // The page may only load files from its own build folder.
+      localResourceRoots: [dist],
+    }
+    view.webview.html = this.renderHtml(view.webview, dist)
+
+    this.hub?.dispose()
+    const hub = new SessionHub({
+      cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd(),
+      executable: vscode.workspace.getConfiguration('codeside').get<string>('claudePath') || 'claude',
+      version: String((this.context.extension.packageJSON as { version?: string }).version ?? ''),
+      post: (message) => void view.webview.postMessage(message),
+      log: (line) => this.log.appendLine(line),
+      // Settings follow the person across projects, as they did in the JetBrains plugin.
+      store: {
+        get: () => this.context.globalState.get(SETTINGS_KEY) ?? this.context.globalState.get(OLD_SETTINGS_KEY),
+        set: (value) => void this.context.globalState.update(SETTINGS_KEY, value),
+      },
+      // Open tabs and drafts belong to this project, so they live in the workspace's own state.
+      tabStore: {
+        get: () => this.context.workspaceState.get(TABS_KEY) ?? this.context.workspaceState.get(OLD_TABS_KEY),
+        set: (value) => void this.context.workspaceState.update(TABS_KEY, value),
+      },
+      editor: {
+        isDark: () =>
+          vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.Dark ||
+          vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.HighContrast,
+        language: () => vscode.env.language,
+        snapshot: () => editorSnapshot(),
+        runInTerminal: (name, command, args) =>
+          new Promise<void>((resolve) => {
+            const terminal = vscode.window.createTerminal({
+              name,
+              shellPath: command,
+              shellArgs: args,
+              cwd: vscode.workspace.workspaceFolders?.[0]?.uri,
+            })
+            terminal.show()
+            const closed = vscode.window.onDidCloseTerminal((which) => {
+              if (which !== terminal) return
+              closed.dispose()
+              resolve()
+            })
+          }),
+        setExecutablePath: async (path) => {
+          await vscode.workspace
+            .getConfiguration('codeside')
+            .update('claudePath', path, vscode.ConfigurationTarget.Global)
+        },
+        trash: async (paths) => {
+          for (const p of paths) {
+            await vscode.workspace.fs.delete(vscode.Uri.file(p), { recursive: true, useTrash: true })
+          }
+        },
+        saveAll: async () => {
+          await vscode.workspace.saveAll(false)
+        },
+        monoFamily: () =>
+          (vscode.workspace.getConfiguration('editor').get<string>('fontFamily') ?? '')
+            .split(',')[0]
+            .trim()
+            .replace(/^['"]|['"]$/g, ''),
+        openFile: (filePath, line, column) => void this.openFile(filePath, line, column),
+        openExternal: (url) => void vscode.env.openExternal(vscode.Uri.parse(url)),
+        clipboardWrite: (text) => void vscode.env.clipboard.writeText(text),
+        isAway: () => !view.visible || !vscode.window.state.focused,
+        // The extension host cannot play audio, so the page plays the file from its own build folder.
+        playSound: (file, volume) => void view.webview.postMessage({ codesideSound: file, volume }),
+      },
+    })
+    this.hub = hub
+
+    view.webview.onDidReceiveMessage((payload: unknown) => {
+      try {
+        hub.handle((typeof payload === 'string' ? JSON.parse(payload) : payload) as Record<string, unknown>)
+      } catch (error) {
+        this.log.appendLine(`unreadable message from the page: ${String(error)}`)
+      }
+    })
+    const themeListener = vscode.window.onDidChangeActiveColorTheme(() => hub.themeChanged())
+    // The chip next to the input field follows the editor, after 150 ms of quiet: dragging a selection
+    // over forty lines would otherwise be forty messages.
+    let settle: ReturnType<typeof setTimeout> | undefined
+    const editorMoved = (): void => {
+      if (settle) clearTimeout(settle)
+      settle = setTimeout(() => hub.editorChanged(), 150)
+    }
+    const editorListeners = [
+      vscode.window.onDidChangeActiveTextEditor(editorMoved),
+      vscode.window.onDidChangeTextEditorSelection(editorMoved),
+    ]
+    view.onDidDispose(() => {
+      if (settle) clearTimeout(settle)
+      for (const listener of editorListeners) listener.dispose()
+      themeListener.dispose()
+      hub.dispose()
+    })
+  }
+
+  dispose(): void {
+    this.hub?.dispose()
+  }
+
+  /**
+   * "Send Selection to Codeside": a reference to the selected lines goes into the input field as a chip,
+   * `@src/file.ts (L12:5-L18:30)`, so the agent reads the real file around them.
+   */
+  async sendSelection(): Promise<void> {
+    const editor = vscode.window.activeTextEditor
+    if (!editor || editor.document.uri.scheme !== 'file') return
+    const selection = editor.selection
+    // Selections end on column 0 of the next line when whole lines are picked; count up to the last real line.
+    const endLine = selection.end.character === 0 && selection.end.line > selection.start.line
+      ? selection.end.line - 1
+      : selection.end.line
+    const wholeLines = selection.isEmpty || (selection.start.character === 0 && selection.end.character === 0)
+    // Show the panel first, so the page is there to take the chip.
+    await vscode.commands.executeCommand(`${PanelViewProvider.viewId}.focus`)
+    this.hub?.sendSelection({
+      path: vscode.workspace.asRelativePath(editor.document.uri, false),
+      startLine: selection.start.line + 1,
+      startColumn: selection.start.character + 1,
+      endLine: endLine + 1,
+      endColumn: selection.isEmpty ? 1 : selection.end.character + 1,
+      wholeLines,
+    })
+  }
+
+  private async openFile(filePath: string, line?: number, column?: number): Promise<void> {
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri
+    const uri = filePath.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(filePath) || !root
+      ? vscode.Uri.file(filePath)
+      : vscode.Uri.joinPath(root, filePath)
+    try {
+      const position = new vscode.Position(Math.max((line ?? 1) - 1, 0), Math.max((column ?? 1) - 1, 0))
+      await vscode.window.showTextDocument(uri, { selection: new vscode.Range(position, position), preview: true })
+    } catch {
+      // A folder, or a file that is gone: reveal it in the explorer instead.
+      await vscode.commands.executeCommand('revealInExplorer', uri)
+    }
+  }
+
+  private renderHtml(webview: vscode.Webview, dist: vscode.Uri): string {
+    const indexPath = vscode.Uri.joinPath(dist, 'index.html').fsPath
+    if (!fs.existsSync(indexPath)) {
+      return `<!doctype html><body style="font-family:sans-serif;padding:1em">
+        The interface is not built yet. Run <code>pnpm build</code> in the project folder, then reload.</body>`
+    }
+
+    const base = webview.asWebviewUri(dist).toString() + '/'
+    const csp = [
+      `default-src 'none'`,
+      `script-src ${webview.cspSource}`,
+      `style-src ${webview.cspSource} 'unsafe-inline'`,
+      `font-src ${webview.cspSource}`,
+      `img-src ${webview.cspSource} data: blob:`,
+      `media-src ${webview.cspSource} data: blob:`,
+      `connect-src ${webview.cspSource}`,
+    ].join('; ')
+
+    return fs
+      .readFileSync(indexPath, 'utf8')
+      // Every relative path in the built page (./assets/...) resolves against the build folder.
+      .replace('<head>', `<head>\n    <base href="${base}">\n    <meta http-equiv="Content-Security-Policy" content="${csp}">`)
+      // VSCode serves webview files without CORS headers; module scripts must not ask for them.
+      .replace(/ crossorigin/g, '')
+  }
+}

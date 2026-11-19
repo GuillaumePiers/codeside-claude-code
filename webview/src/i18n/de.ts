@@ -77,7 +77,7 @@ export const de: Dict = {
       tagline: 'Interview-Copilot in Echtzeit',
     },
 
-    footer: 'Amazing Claude Code GUI',
+    footer: 'Codeside · based on Amazing Claude Code GUI by Maksim Zolotoi',
   },
 
   settings: {
@@ -1075,7 +1075,7 @@ export const de: Dict = {
     tip: 'Trinkgeld geben',
     tipSub: 'Auf Ko-fi, einmalig oder monatlich',
     shareText:
-      'Schau dir Amazing Claude Code GUI an - Claude Code als ordentliches Panel direkt in JetBrains-IDEs: https://plugins.jetbrains.com/plugin/33255-amazing-claude-code',
+      'Schau dir Codeside an - eine Chat-Oberfläche für Claude Code in VSCode',
   },
 
   login: {

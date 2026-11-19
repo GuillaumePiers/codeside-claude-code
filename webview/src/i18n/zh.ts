@@ -74,7 +74,7 @@ export const zh: Dict = {
       tagline: '实时面试副驾',
     },
 
-    footer: 'Amazing Claude Code GUI',
+    footer: 'Codeside · based on Amazing Claude Code GUI by Maksim Zolotoi',
   },
 
   settings: {
@@ -1066,7 +1066,7 @@ export const zh: Dict = {
     tip: '打赏一下',
     tipSub: '在 Ko-fi 上，一次或按月',
     shareText:
-      '推荐一下 Amazing Claude Code GUI - 把 Claude Code 做成 JetBrains IDE 里像样的面板：https://plugins.jetbrains.com/plugin/33255-amazing-claude-code',
+      '推荐一下 Codeside - VSCode 里的 Claude Code 聊天界面',
   },
 
   login: {
