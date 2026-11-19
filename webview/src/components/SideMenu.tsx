@@ -709,7 +709,7 @@ export const SideMenu = ({
                 />
               </div>
 
-              {/* CC Panel: the original author's advertisement card stood here; removed in this fork. */}
+              {/* Codeside: the original author's advertisement card stood here; removed in this fork. */}
             </div>
 
             <div className={s.footer}>

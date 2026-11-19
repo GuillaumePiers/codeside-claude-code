@@ -23,7 +23,7 @@ describe('the thanks menu', () => {
   })
 
   it('says what it shares, briefly', () => {
-    expect(shareText(en)).toContain('CC Panel')
+    expect(shareText(en)).toContain('Codeside')
     expect(shareText(en)).not.toContain('/reviews')
     expect(shareText(en).length).toBeLessThan(200)
   })

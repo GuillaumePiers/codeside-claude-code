@@ -94,7 +94,7 @@ export const en = {
     },
 
     /** The plugin's own name at the foot of the list, beside its version. Never translated. */
-    footer: 'CC Panel · based on Amazing Claude Code GUI by Maksim Zolotoi',
+    footer: 'Codeside · based on Amazing Claude Code GUI by Maksim Zolotoi',
   },
 
   settings: {
@@ -1376,7 +1376,7 @@ export const en = {
      * the language the person is reading the panel in, because that is very likely their friends' too.
      */
     shareText:
-      'Check out CC Panel - a chat GUI for Claude Code inside VSCode',
+      'Check out Codeside - a chat GUI for Claude Code inside VSCode',
   },
 
   login: {

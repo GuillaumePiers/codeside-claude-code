@@ -53,7 +53,7 @@ export interface HubOptions {
     snapshot: () => EditorSnapshot | undefined
     /** Runs a command in a terminal the person can see; resolves when that terminal is closed. */
     runInTerminal: (name: string, command: string, args: string[]) => Promise<void>
-    /** Remembers the path to the CLI given by hand (the ccPanel.claudePath setting). */
+    /** Remembers the path to the CLI given by hand (the codeside.claudePath setting). */
     setExecutablePath: (path: string) => Promise<void>
     /** Moves files or folders to the system trash. */
     trash: (paths: string[]) => Promise<void>
@@ -145,7 +145,7 @@ export class SessionHub {
     this.options.post({ type: 'editorContext', ...(snapshot ? { context: descriptor(snapshot) } : {}) })
   }
 
-  /** "Send to CC Panel" from the editor: a reference to the selection goes into the input field. */
+  /** "Send to Codeside" from the editor: a reference to the selection goes into the input field. */
   sendSelection(selection: Record<string, unknown>): void {
     this.options.post({ type: 'selection', ...selection })
   }

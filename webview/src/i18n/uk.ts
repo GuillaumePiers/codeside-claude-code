@@ -74,7 +74,7 @@ export const uk: Dict = {
       tagline: 'підказки просто на співбесіді',
     },
 
-    footer: 'CC Panel · based on Amazing Claude Code GUI by Maksim Zolotoi',
+    footer: 'Codeside · based on Amazing Claude Code GUI by Maksim Zolotoi',
   },
 
   settings: {
@@ -1187,7 +1187,7 @@ export const uk: Dict = {
     tip: 'Підтримати донатом',
     tipSub: 'На Ko-fi, разово або щомісяця',
     shareText:
-      'Глянь CC Panel - чат-інтерфейс для Claude Code у VSCode',
+      'Глянь Codeside - чат-інтерфейс для Claude Code у VSCode',
   },
 
   login: {

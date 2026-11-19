@@ -31,7 +31,7 @@ const flush = (): void => {
 
 window.addEventListener('acc:ready', flush)
 
-// CC Panel: install the VSCode channel last, once the listener above is in place.
+// Codeside: install the VSCode channel last, once the listener above is in place.
 void import('./vscodeHost')
 
 export const send = (message: WebviewMessage): void => {

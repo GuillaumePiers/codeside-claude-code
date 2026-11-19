@@ -7,8 +7,11 @@ import { SessionHub } from './core/SessionHub'
  * Hosts the original React interface (built into webview/dist) inside a VSCode side panel and
  * connects it to the SessionHub, which runs the `claude` CLI.
  */
-const SETTINGS_KEY = 'ccPanel.settings'
-const TABS_KEY = 'ccPanel.tabs'
+const SETTINGS_KEY = 'codeside.settings'
+const TABS_KEY = 'codeside.tabs'
+/** Keys used while the extension was called CC Panel: read once so nothing set before the rename is lost. */
+const OLD_SETTINGS_KEY = 'ccPanel.settings'
+const OLD_TABS_KEY = 'ccPanel.tabs'
 
 /** The open file and selection, as the agent will be told about them; undefined for a file it cannot read. */
 const editorSnapshot = (): EditorSnapshot | undefined => {
@@ -35,7 +38,7 @@ const editorSnapshot = (): EditorSnapshot | undefined => {
 }
 
 export class PanelViewProvider implements vscode.WebviewViewProvider {
-  static readonly viewId = 'ccPanel.panel'
+  static readonly viewId = 'codeside.panel'
 
   private hub?: SessionHub
 
@@ -57,18 +60,18 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     this.hub?.dispose()
     const hub = new SessionHub({
       cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd(),
-      executable: vscode.workspace.getConfiguration('ccPanel').get<string>('claudePath') || 'claude',
-      version: String((this.context.extension.packageJSON as { version?: string }).version ?? ''),
+      executable: vscode.workspace.getConfiguration('codeside').get<string>('claudePath') || 'claude',
+      version: String(this.context.extension.packageJSON.version ?? ''),
       post: (message) => void view.webview.postMessage(message),
       log: (line) => this.log.appendLine(line),
       // Settings follow the person across projects, as they did in the JetBrains plugin.
       store: {
-        get: () => this.context.globalState.get(SETTINGS_KEY),
+        get: () => this.context.globalState.get(SETTINGS_KEY) ?? this.context.globalState.get(OLD_SETTINGS_KEY),
         set: (value) => void this.context.globalState.update(SETTINGS_KEY, value),
       },
       // Open tabs and drafts belong to this project, so they live in the workspace's own state.
       tabStore: {
-        get: () => this.context.workspaceState.get(TABS_KEY),
+        get: () => this.context.workspaceState.get(TABS_KEY) ?? this.context.workspaceState.get(OLD_TABS_KEY),
         set: (value) => void this.context.workspaceState.update(TABS_KEY, value),
       },
       editor: {
@@ -94,7 +97,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
           }),
         setExecutablePath: async (path) => {
           await vscode.workspace
-            .getConfiguration('ccPanel')
+            .getConfiguration('codeside')
             .update('claudePath', path, vscode.ConfigurationTarget.Global)
         },
         trash: async (paths) => {
@@ -107,7 +110,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
         },
         monoFamily: () =>
           (vscode.workspace.getConfiguration('editor').get<string>('fontFamily') ?? '')
-            .split(',')[0]
+            .split(',')[0]!
             .trim()
             .replace(/^['"]|['"]$/g, ''),
         openFile: (filePath, line, column) => void this.openFile(filePath, line, column),
@@ -115,14 +118,14 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
         clipboardWrite: (text) => void vscode.env.clipboard.writeText(text),
         isAway: () => !view.visible || !vscode.window.state.focused,
         // The extension host cannot play audio, so the page plays the file from its own build folder.
-        playSound: (file, volume) => void view.webview.postMessage({ ccPanelSound: file, volume }),
+        playSound: (file, volume) => void view.webview.postMessage({ codesideSound: file, volume }),
       },
     })
     this.hub = hub
 
     view.webview.onDidReceiveMessage((payload: unknown) => {
       try {
-        hub.handle((typeof payload === 'string' ? JSON.parse(payload) : payload) as Record<string, unknown>)
+        hub.handle(typeof payload === 'string' ? JSON.parse(payload) : (payload as Record<string, unknown>))
       } catch (error) {
         this.log.appendLine(`unreadable message from the page: ${String(error)}`)
       }
@@ -141,7 +144,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     ]
     view.onDidDispose(() => {
       if (settle) clearTimeout(settle)
-      for (const listener of editorListeners) listener.dispose()
+      editorListeners.forEach((listener) => listener.dispose())
       themeListener.dispose()
       hub.dispose()
     })
@@ -152,7 +155,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
   }
 
   /**
-   * "Send Selection to CC Panel": a reference to the selected lines goes into the input field as a chip,
+   * "Send Selection to Codeside": a reference to the selected lines goes into the input field as a chip,
    * `@src/file.ts (L12:5-L18:30)`, so the agent reads the real file around them.
    */
   async sendSelection(): Promise<void> {

@@ -74,7 +74,7 @@ export const pt: Dict = {
       tagline: 'copiloto de entrevistas em tempo real',
     },
 
-    footer: 'CC Panel · based on Amazing Claude Code GUI by Maksim Zolotoi',
+    footer: 'Codeside · based on Amazing Claude Code GUI by Maksim Zolotoi',
   },
 
   settings: {
@@ -1072,7 +1072,7 @@ export const pt: Dict = {
     tip: 'Deixar uma gorjeta',
     tipSub: 'No Ko-fi, uma vez ou todo mês',
     shareText:
-      'Dá uma olhada no CC Panel - uma interface de chat para o Claude Code no VSCode',
+      'Dá uma olhada no Codeside - uma interface de chat para o Claude Code no VSCode',
   },
 
   login: {

@@ -76,7 +76,7 @@ export const ja: Dict = {
       tagline: 'リアルタイム面接コパイロット',
     },
 
-    footer: 'CC Panel · based on Amazing Claude Code GUI by Maksim Zolotoi',
+    footer: 'Codeside · based on Amazing Claude Code GUI by Maksim Zolotoi',
   },
 
   settings: {
@@ -1068,7 +1068,7 @@ export const ja: Dict = {
     tip: 'チップを贈る',
     tipSub: 'Ko-fi で、1回でも毎月でも',
     shareText:
-      'CC Panel、いいですよ - VSCode で使える Claude Code のチャット画面です',
+      'Codeside、いいですよ - VSCode で使える Claude Code のチャット画面です',
   },
 
   login: {

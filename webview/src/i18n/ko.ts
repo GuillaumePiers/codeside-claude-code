@@ -74,7 +74,7 @@ export const ko: Dict = {
       tagline: '실시간 면접 코파일럿',
     },
 
-    footer: 'CC Panel · based on Amazing Claude Code GUI by Maksim Zolotoi',
+    footer: 'Codeside · based on Amazing Claude Code GUI by Maksim Zolotoi',
   },
 
   settings: {
@@ -1066,7 +1066,7 @@ export const ko: Dict = {
     tip: '후원하기',
     tipSub: 'Ko-fi에서 한 번 또는 매달',
     shareText:
-      'CC Panel 한번 봐 - VSCode 안에서 쓰는 Claude Code 채팅 화면',
+      'Codeside 한번 봐 - VSCode 안에서 쓰는 Claude Code 채팅 화면',
   },
 
   login: {
