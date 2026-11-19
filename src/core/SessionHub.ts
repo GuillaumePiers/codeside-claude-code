@@ -5,6 +5,7 @@ import * as path from 'node:path'
 import { ClaudeProcess } from './ClaudeProcess'
 import { conversationFiles, listConversations, readPage, transcriptFile } from './History'
 import { scanCommands } from './Commands'
+import { Plugins } from './Plugins'
 import { type EditorSnapshot, descriptor, reminder } from './EditorContext'
 import { Settings, type SettingsStore } from './Settings'
 import {
@@ -101,10 +102,12 @@ export class SessionHub {
   private readonly settings: Settings
   private executable: string
   private drafts: Record<string, unknown> = {}
+  private readonly plugins: Plugins
 
   constructor(private readonly options: HubOptions) {
     this.settings = new Settings(options.store)
     this.executable = options.executable
+    this.plugins = new Plugins({ executable: () => this.executable, cwd: options.cwd, post: options.post, log: options.log })
     this.restoreTabs()
   }
 
@@ -326,6 +329,30 @@ export class SessionHub {
         return
       case 'trace':
         this.options.log(`page: ${String(message.message)}`)
+        return
+      case 'pluginList':
+        void this.plugins.list()
+        return
+      case 'marketplaceList':
+        void this.plugins.marketplaces()
+        return
+      case 'pluginInstall':
+        void this.plugins.pluginAction('install', str(message.plugin))
+        return
+      case 'pluginUninstall':
+        void this.plugins.pluginAction('uninstall', str(message.plugin))
+        return
+      case 'pluginEnable':
+        void this.plugins.pluginAction('enable', str(message.plugin))
+        return
+      case 'pluginDisable':
+        void this.plugins.pluginAction('disable', str(message.plugin))
+        return
+      case 'marketplaceAdd':
+        void this.plugins.marketplaceAction('add', str(message.source))
+        return
+      case 'marketplaceRemove':
+        void this.plugins.marketplaceAction('remove', str(message.name))
         return
       default:
         this.options.log(`not handled yet: ${JSON.stringify(message).slice(0, 300)}`)
