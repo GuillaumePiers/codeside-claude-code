@@ -1,0 +1,238 @@
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { fakeClaude, tempDir, waitFor, writeJsonl } from './__fixtures__/fakeClaude'
+import { slugFor } from './History'
+import { type HubOptions, type SavedTabs, SessionHub } from './SessionHub'
+import type { SettingsData } from './Settings'
+
+type Message = Record<string, unknown>
+
+describe('SessionHub', () => {
+  let home: string
+  let project: string
+  let posted: Message[]
+  let logged: string[]
+  let hub: SessionHub | undefined
+  const saved = process.env.CLAUDE_CONFIG_DIR
+
+  beforeEach(() => {
+    home = tempDir()
+    project = fs.realpathSync(tempDir())
+    process.env.CLAUDE_CONFIG_DIR = home
+    posted = []
+    logged = []
+  })
+
+  afterEach(() => {
+    hub?.dispose()
+    hub = undefined
+    if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = saved
+    fs.rmSync(home, { recursive: true, force: true })
+    fs.rmSync(project, { recursive: true, force: true })
+  })
+
+  const make = (extra: Partial<HubOptions> = {}): SessionHub => {
+    // A disposed hub may still answer late (git, usage): only the current one is heard.
+    const created: SessionHub = new SessionHub({
+      cwd: project,
+      executable: fakeClaude(),
+      version: '9.9.9',
+      // The page receives batches as arrays; tests read them flat.
+      post: (message) => {
+        if (hub === created) posted.push(...(Array.isArray(message) ? (message as Message[]) : [message as Message]))
+      },
+      log: (line) => {
+        if (hub === created) logged.push(line)
+      },
+      ...extra,
+    })
+    hub = created
+    return created
+  }
+
+  const find = (type: string, where: (m: Message) => boolean = () => true): Message | undefined =>
+    posted.find((m) => m.type === type && where(m))
+  const all = (type: string): Message[] => posted.filter((m) => m.type === type)
+
+  it('answers ready with the initial state', async () => {
+    make().handle({ type: 'ready' })
+    await waitFor(() => find('project'))
+    expect(find('init')).toMatchObject({ type: 'init', projectName: path.basename(project), workingDirectory: project, pluginVersion: '9.9.9' })
+    expect(find('auth')).toEqual({ type: 'auth', installed: true, loggedIn: true, email: 'someone@example.com', executablePath: expect.any(String) as string })
+    expect(find('theme')).toEqual({ type: 'theme', theme: '', ideDark: true })
+    expect(find('locale')).toEqual({ type: 'locale', language: '', ideLanguage: 'en' })
+    expect(find('sessions')).toEqual({ type: 'sessions', sessions: [] })
+    expect(find('commandHints')).toEqual({ type: 'commandHints', hints: {} })
+  })
+
+  it('tells the page when the CLI is missing', async () => {
+    make({ executable: path.join(home, 'no-such-claude') }).handle({ type: 'checkAuth' })
+    expect(await waitFor(() => find('auth'))).toMatchObject({ installed: false, loggedIn: false })
+  })
+
+  it('runs a turn: echo, status, the agent’s events, back to idle', async () => {
+    const tabs: SavedTabs[] = []
+    make({ tabStore: { get: () => undefined, set: (value) => tabs.push(value) } })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+
+    expect(find('promptEcho')).toMatchObject({ sessionId: 't1', id: 'p1', text: 'hello' })
+    expect(find('promptReceived')).toEqual({ type: 'promptReceived', sessionId: 't1', id: 'p1' })
+    expect(all('status').map((m) => m.state)).toEqual(['running', 'idle'])
+    expect(find('conversation')).toEqual({ type: 'conversation', sessionId: 't1', conversationId: 'fake-session-1' })
+    const answer = find('agent', (m) => (m.event as Message).type === 'assistant')!.event as { message: { content: { text: string }[] } }
+    expect(answer.message.content[0].text).toBe('echo: hello')
+    expect(tabs.at(-1)?.tabs).toEqual([expect.objectContaining({ id: 't1', conversationId: 'fake-session-1' })])
+    // Usage is asked for after every turn.
+    expect(await waitFor(() => find('usage'))).toEqual({
+      type: 'usage',
+      account: '',
+      session: { percent: 42, resets: '2026-11-20T00:00:00Z' },
+      contextWindow: 200000,
+    })
+  })
+
+  it('adds the editor’s note to a message, but not to a slash command', async () => {
+    const editor = {
+      isDark: () => false,
+      language: () => 'fr-FR',
+      monoFamily: () => 'Mono',
+      snapshot: () => ({ path: 'src/a.ts', name: 'a.ts', selection: { startLine: 1, endLine: 2, text: 'code' } }),
+      runInTerminal: () => Promise.resolve(),
+      setExecutablePath: () => Promise.resolve(),
+      trash: () => Promise.resolve(),
+      saveAll: () => Promise.resolve(),
+      openFile: () => {},
+      openExternal: () => {},
+      clipboardWrite: () => {},
+      isAway: () => false,
+      playSound: () => {},
+    }
+    make({ editor })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'look', editor: true })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    expect(find('promptEcho')).toMatchObject({ editor: { path: 'src/a.ts', name: 'a.ts', from: 1, to: 2 } })
+    const reply = find('agent', (m) => (m.event as Message).type === 'assistant')!.event as { message: { content: { text: string }[] } }
+    expect(reply.message.content[0].text).toContain('The user selected the lines 1 to 2 from src/a.ts:\ncode')
+
+    posted = []
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: '/compact', editor: true })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    expect(find('promptEcho')).not.toHaveProperty('editor')
+  })
+
+  it('shows a permission card and passes the decision to the CLI', async () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'ask permission' })
+    const card = await waitFor(() => find('permission'))
+    expect(card).toEqual({
+      type: 'permission',
+      id: 'perm-1',
+      sessionId: 't1',
+      toolName: 'Bash',
+      target: 'wants to run a command',
+      command: 'ls -la',
+      mode: 'manual',
+      reason: 'needs approval',
+    })
+    hub!.handle({ type: 'permissionDecision', id: 'perm-1', decision: 'deny' })
+    expect(find('permissionResolved')).toEqual({ type: 'permissionResolved', sessionId: 't1', id: 'perm-1', decision: 'deny' })
+    const reply = await waitFor(() => find('agent', (m) => (m.event as Message).type === 'assistant'))
+    expect((reply.event as { message: { content: { text: string }[] } }).message.content[0].text).toBe('permission: deny (The user declined.)')
+  })
+
+  it('refuses a control request it does not know rather than leave the CLI waiting', async () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'unknown control' })
+    const reply = await waitFor(() => find('agent', (m) => (m.event as Message).type === 'assistant'))
+    expect((reply.event as { message: { content: { text: string }[] } }).message.content[0].text).toBe('refused: Not supported by this panel')
+    expect(find('permission')).toBeUndefined()
+  })
+
+  it('keeps settings in the store and echoes them to the page', () => {
+    let stored: SettingsData | undefined
+    make({ store: { get: () => stored, set: (value) => (stored = value) } })
+    hub!.handle({ type: 'setTheme', theme: 'dark' })
+    hub!.handle({ type: 'setSpellcheck', on: true })
+    hub!.handle({ type: 'setHiddenIndicators', hidden: ['cost', 3] })
+    hub!.handle({ type: 'setDefaultModel', model: 'opus' })
+    expect(stored).toMatchObject({ theme: 'dark', spellcheck: true, hiddenIndicators: ['cost', '3'], model: 'opus' })
+    expect(find('theme')).toEqual({ type: 'theme', theme: 'dark', ideDark: true })
+    expect(find('spellcheck')).toEqual({ type: 'spellcheck', on: true })
+    expect(find('indicators')).toEqual({ type: 'indicators', hidden: ['cost', '3'] })
+  })
+
+  it('brings back the saved tabs and drafts, unless restoring is off', async () => {
+    const savedTabs: SavedTabs = {
+      tabs: [{ id: 't1', title: 'Old tab', model: 'opus', effort: '', mode: 'plan' }],
+      activeTab: 't1',
+      drafts: { t1: { text: 'half-written' } },
+    }
+    make({ tabStore: { get: () => savedTabs, set: () => {} } }).handle({ type: 'ready' })
+    await waitFor(() => find('project'))
+    expect(find('sessions')).toMatchObject({ sessions: [{ id: 't1', title: 'Old tab', status: 'idle' }] })
+    expect(find('activeTab')).toEqual({ type: 'activeTab', sessionId: 't1' })
+    expect(find('drafts')).toEqual({ type: 'drafts', drafts: { t1: { text: 'half-written' } } })
+    hub!.dispose()
+    posted = []
+
+    make({
+      store: { get: () => ({ restoreTabs: false }), set: () => {} },
+      tabStore: { get: () => savedTabs, set: () => {} },
+    }).handle({ type: 'closeSession', sessionId: 'nothing' })
+    expect(find('sessions')).toEqual({ type: 'sessions', sessions: [] })
+  })
+
+  it('reopens a past conversation on the model it was had with', () => {
+    writeJsonl(path.join(home, 'projects', slugFor(project), 'conv-1.jsonl'), [
+      { type: 'user', uuid: 'u1', message: { role: 'user', content: 'question' } },
+      { type: 'assistant', uuid: 'a1', message: { model: 'claude-old', content: [{ type: 'text', text: 'answer' }] } },
+    ])
+    make().handle({ type: 'history' })
+    expect(find('history')).toMatchObject({ conversations: [{ id: 'conv-1', title: 'question', messages: 1 }], canDelete: false })
+
+    hub!.handle({ type: 'resumeSession', sessionId: 't1', conversationId: 'conv-1', title: 'question' })
+    expect(find('model')).toEqual({ type: 'model', sessionId: 't1', model: 'claude-old', applied: true, born: true })
+    expect(all('agent').map((m) => (m.event as Message).uuid)).toEqual(['u1', 'a1'])
+    expect(find('replayFinished')).toEqual({ type: 'replayFinished', sessionId: 't1' })
+
+    hub!.handle({ type: 'resumeSession', sessionId: 't2', conversationId: 'gone' })
+    expect(find('error', (m) => m.sessionId === 't2')).toMatchObject({ message: 'This conversation is no longer on disk.' })
+  })
+
+  it('refuses to trash a conversation a tab holds', async () => {
+    const trashed: string[][] = []
+    writeJsonl(path.join(home, 'projects', slugFor(project), 'conv-1.jsonl'), [{ type: 'user', message: { content: 'q' } }])
+    make({
+      editor: {
+        isDark: () => true, language: () => 'en', monoFamily: () => '', snapshot: () => undefined,
+        runInTerminal: () => Promise.resolve(), setExecutablePath: () => Promise.resolve(),
+        trash: (paths) => { trashed.push(paths); return Promise.resolve() },
+        saveAll: () => Promise.resolve(), openFile: () => {}, openExternal: () => {}, clipboardWrite: () => {},
+        isAway: () => false, playSound: () => {},
+      },
+    })
+    hub!.handle({ type: 'resumeSession', sessionId: 't1', conversationId: 'conv-1' })
+    hub!.handle({ type: 'deleteConversation', id: 'conv-1' })
+    expect(await waitFor(() => find('historyDeleted'))).toEqual({ type: 'historyDeleted', id: 'conv-1', outcome: 'open' })
+    expect(trashed).toEqual([])
+
+    hub!.handle({ type: 'closeSession', sessionId: 't1' })
+    hub!.handle({ type: 'deleteConversation', id: 'conv-1' })
+    await waitFor(() => (all('historyDeleted').length === 2 ? true : undefined))
+    expect(all('historyDeleted')[1]).toMatchObject({ outcome: 'trashed' })
+    expect(trashed).toEqual([[path.join(home, 'projects', slugFor(project), 'conv-1.jsonl')]])
+  })
+
+  it('routes the plugins screen to the CLI', async () => {
+    make().handle({ type: 'pluginList' })
+    hub!.handle({ type: 'marketplaceList' })
+    await waitFor(() => (find('plugins') && find('marketplaces') ? true : undefined))
+    expect((find('plugins') as { installed: unknown[] }).installed).toHaveLength(2)
+  })
+
+  it('logs what it does not handle yet', () => {
+    make().handle({ type: 'somethingNew', x: 1 })
+    expect(logged).toEqual(['not handled yet: {"type":"somethingNew","x":1}'])
+  })
+})

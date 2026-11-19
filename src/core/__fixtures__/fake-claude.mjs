@@ -1,0 +1,138 @@
+#!/usr/bin/env node
+// A stand-in for the `claude` CLI in src/core tests: just enough of its subcommands and of the
+// stream-json conversation for the hub to be driven end to end without the network.
+//
+// FAKE_CLAUDE_ARGS: a file each run's arguments are appended to, one JSON array per line.
+// FAKE_CLAUDE_FAIL: a subcommand ("plugin list", "auth status"...) that exits 1 with a message on stderr.
+import * as fs from 'node:fs'
+import * as readline from 'node:readline'
+
+const args = process.argv.slice(2)
+if (process.env.FAKE_CLAUDE_ARGS) fs.appendFileSync(process.env.FAKE_CLAUDE_ARGS, JSON.stringify(args) + '\n')
+
+const out = (value) => process.stdout.write((typeof value === 'string' ? value : JSON.stringify(value)) + '\n')
+const words = args.filter((arg) => !arg.startsWith('-')).join(' ')
+
+if (process.env.FAKE_CLAUDE_FAIL && words.startsWith(process.env.FAKE_CLAUDE_FAIL)) {
+  process.stderr.write(`fake failure: ${words}\n`)
+  process.exit(1)
+}
+
+if (args[0] === 'auth' && args[1] === 'status') {
+  out({ loggedIn: true, email: 'someone@example.com' })
+  process.exit(0)
+}
+
+if (args[0] === 'plugin' && args[1] === 'list') {
+  out({
+    installed: [
+      { id: 'tidy@market', version: '1.2.0', scope: 'user', enabled: true, installPath: '/tmp/x', projectEnabled: false },
+      { id: 'quiet@market', version: '0.1.0', scope: 'project', enabled: false },
+    ],
+    available: [
+      { pluginId: 'fresh@market', name: 'fresh', description: 'A fresh one.', marketplaceName: 'market', version: '2.0.0' },
+      { pluginId: 'unknown@elsewhere', name: 'unknown', description: '', marketplaceName: 'elsewhere' },
+    ],
+  })
+  process.exit(0)
+}
+
+if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'list') {
+  out([
+    { name: 'market', source: 'github', repo: 'owner/market', installLocation: '/tmp/m' },
+    { name: 'elsewhere', source: 'git', url: 'https://example.com/elsewhere.git' },
+    { name: 'local', source: 'directory', path: '/home/me/local-market' },
+  ])
+  process.exit(0)
+}
+
+if (args[0] === 'plugin') {
+  out(`✔ Done: ${args.slice(1).join(' ')}`)
+  process.exit(0)
+}
+
+if (!args.includes('--print')) {
+  process.stderr.write(`fake claude does not know: ${args.join(' ')}\n`)
+  process.exit(2)
+}
+
+// The conversation: one JSON object per line on stdin, events back on stdout.
+const session = 'fake-session-1'
+let waiting
+const lines = readline.createInterface({ input: process.stdin })
+lines.on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.type === 'control_request') {
+    const subtype = message.request.subtype
+    if (subtype === 'get_usage') {
+      out({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: message.request_id,
+          response: {
+            rate_limits: { five_hour: { utilization: 42.7, resets_at: '2026-11-20T00:00:00Z' }, seven_day: null },
+            session: { model_usage: { m: { contextWindow: 200000 } } },
+          },
+        },
+      })
+    } else if (subtype === 'set_model') {
+      const ok = message.request.model !== 'refused-model'
+      out({
+        type: 'control_response',
+        response: ok
+          ? { subtype: 'success', request_id: message.request_id, response: {} }
+          : { subtype: 'error', request_id: message.request_id, error: 'no such model' },
+      })
+    }
+    // Anything else (interrupt, set_permission_mode...) goes unanswered, as a silent CLI would.
+    return
+  }
+  if (message.type === 'control_response') {
+    if (message.response.subtype === 'error') {
+      out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `refused: ${message.response.error}` }] } })
+      out({ type: 'result', subtype: 'success', session_id: session })
+      return
+    }
+    const answer = message.response.response
+    const resume = waiting
+    waiting = undefined
+    resume?.(answer)
+    return
+  }
+  if (message.type !== 'user') return
+
+  const text = message.message.content.map((block) => block.text ?? '').join('\n')
+  out({ type: 'system', subtype: 'init', session_id: session, model: 'fake-model' })
+  const finish = (reply) => {
+    out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } })
+    out({ type: 'result', subtype: 'success', session_id: session })
+  }
+  if (text.includes('ask permission')) {
+    waiting = (answer) => finish(`permission: ${answer.behavior}${answer.message ? ` (${answer.message})` : ''}`)
+    out({
+      type: 'control_request',
+      request_id: 'perm-1',
+      request: {
+        subtype: 'can_use_tool',
+        tool_name: 'Bash',
+        tool_use_id: 'tool-1',
+        input: { command: 'ls -la' },
+        decision_reason: '\u001b[1mneeds\u001b[0m approval',
+      },
+    })
+    return
+  }
+  if (text.includes('unknown control')) {
+    waiting = undefined
+    out({ type: 'control_request', request_id: 'odd-1', request: { subtype: 'something_new' } })
+    return
+  }
+  // Split one event over two writes, as a pipe may.
+  const event = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `echo: ${text}` }] } })
+  process.stdout.write(event.slice(0, 10))
+  setTimeout(() => {
+    process.stdout.write(event.slice(10) + '\n')
+    out({ type: 'result', subtype: 'success', session_id: session })
+  }, 20)
+})

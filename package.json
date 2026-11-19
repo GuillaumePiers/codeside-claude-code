@@ -83,7 +83,8 @@
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
     "package": "pnpm build && vsce package --no-dependencies --baseContentUrl https://gitlab.gpierson.fr/desktop/lookout-claude-code/-/raw/main/ --baseImagesUrl https://gitlab.gpierson.fr/desktop/lookout-claude-code/-/raw/main/",
-    "lint": "eslint src"
+    "lint": "eslint src",
+    "test": "vitest run"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
@@ -93,7 +94,8 @@
     "esbuild": "0.28.2",
     "eslint": "10.15.0",
     "typescript": "5.7.2",
-    "typescript-eslint": "8.73.0"
+    "typescript-eslint": "8.73.0",
+    "vitest": "4.1.12"
   },
   "packageManager": "pnpm@10.28.0"
 }
