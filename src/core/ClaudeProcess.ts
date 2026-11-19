@@ -62,7 +62,7 @@ export class ClaudeProcess {
       for (const line of lines) {
         if (!line.trim()) continue
         try {
-          options.onEvent(JSON.parse(line))
+          options.onEvent(JSON.parse(line) as Record<string, unknown>)
         } catch {
           options.onStderr(`unparsable line from claude: ${line.slice(0, 200)}`)
         }

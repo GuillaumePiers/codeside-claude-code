@@ -17,6 +17,10 @@ whose copyright and license notices are kept unchanged. The interface in
 - `webview/src/components/SideMenu.tsx`: the original author's advertisement card removed.
 - `webview/src/i18n/*.ts`, `webview/src/stats/poster.ts`: product name and share text; the menu
   footer keeps the credit "based on Amazing Claude Code GUI by Maksim Zolotoi".
+- `webview/src/feed/pictureFormats.test.ts`, `webview/src/mobile/projects.test.ts`,
+  `webview/src/stats/catalogue.test.ts`: tests that compared the interface with the original Kotlin
+  sources removed, since those sources are not part of this project.
+- `webview/src/components/Thanks.test.ts`: share text test follows the new share text.
 
 The VSCode extension in `src/` is new code replacing the original Kotlin
 JetBrains shell.

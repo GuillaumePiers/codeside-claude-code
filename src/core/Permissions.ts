@@ -31,6 +31,7 @@ export const KEEP_PLANNING = 'The user wants to keep planning: refine the plan a
 export const ASK_DISMISSED =
   "The user closed the question without picking an option and will answer in their own words. Don't ask it again - wait for their message."
 
+// eslint-disable-next-line no-control-regex
 const ANSI = /\u001B\[[0-9;?]*[ -/]*[@-~]/g
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')

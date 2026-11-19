@@ -87,8 +87,8 @@ const scan = (file: string): { title: string; messages: number; aiTitle?: string
     }
     if (line.includes('"type":"custom-title"')) {
       try {
-        const named = String(JSON.parse(line).customTitle ?? '').trim()
-        customTitle = named || undefined
+        const named = (JSON.parse(line) as { customTitle?: unknown }).customTitle
+        customTitle = typeof named === 'string' && named.trim() ? named.trim() : undefined
       } catch {
         // A broken line names nothing.
       }
@@ -101,7 +101,7 @@ const scan = (file: string): { title: string; messages: number; aiTitle?: string
     messages += 1
     if (title) continue
     try {
-      title = firstText(JSON.parse(line))
+      title = firstText(JSON.parse(line) as Record<string, unknown>)
     } catch {
       // Keep looking.
     }
@@ -153,7 +153,7 @@ const replayEvent = (line: string): Record<string, unknown> | undefined => {
   if (line.includes('"isCompactSummary":true')) return undefined
   let event: Record<string, unknown>
   try {
-    event = JSON.parse(line)
+    event = JSON.parse(line) as Record<string, unknown>
   } catch {
     return undefined
   }
@@ -192,7 +192,9 @@ export const readPage = (file: string, before?: string, pageSize = 200): Page =>
       if (model && !model.startsWith('<')) signature = model
     } else if (line.includes('"type":"attachment"') && line.includes('"modelId"')) {
       try {
-        const attachment = JSON.parse(line).attachment
+        const { attachment } = JSON.parse(line) as {
+          attachment?: { type?: string; identity?: { modelId?: string } }
+        }
         if (attachment?.type === 'model' && attachment.identity?.modelId) identity = String(attachment.identity.modelId)
       } catch {
         // Not a model record after all.
@@ -210,7 +212,7 @@ export const readPage = (file: string, before?: string, pageSize = 200): Page =>
   }
   const start = Math.max(0, end - pageSize)
   const events = all.slice(start, end)
-  const cursor = start > 0 && typeof events[0]?.uuid === 'string' ? (events[0].uuid as string) : undefined
+  const cursor = start > 0 && typeof events[0]?.uuid === 'string' ? events[0].uuid : undefined
   return { events, cursor, model }
 }
 

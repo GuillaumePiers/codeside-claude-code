@@ -58,7 +58,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     const hub = new SessionHub({
       cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd(),
       executable: vscode.workspace.getConfiguration('ccPanel').get<string>('claudePath') || 'claude',
-      version: String(this.context.extension.packageJSON.version ?? ''),
+      version: String((this.context.extension.packageJSON as { version?: string }).version ?? ''),
       post: (message) => void view.webview.postMessage(message),
       log: (line) => this.log.appendLine(line),
       // Settings follow the person across projects, as they did in the JetBrains plugin.
@@ -107,7 +107,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
         },
         monoFamily: () =>
           (vscode.workspace.getConfiguration('editor').get<string>('fontFamily') ?? '')
-            .split(',')[0]!
+            .split(',')[0]
             .trim()
             .replace(/^['"]|['"]$/g, ''),
         openFile: (filePath, line, column) => void this.openFile(filePath, line, column),
@@ -122,7 +122,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
 
     view.webview.onDidReceiveMessage((payload: unknown) => {
       try {
-        hub.handle(typeof payload === 'string' ? JSON.parse(payload) : (payload as Record<string, unknown>))
+        hub.handle((typeof payload === 'string' ? JSON.parse(payload) : payload) as Record<string, unknown>)
       } catch (error) {
         this.log.appendLine(`unreadable message from the page: ${String(error)}`)
       }
@@ -141,7 +141,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     ]
     view.onDidDispose(() => {
       if (settle) clearTimeout(settle)
-      editorListeners.forEach((listener) => listener.dispose())
+      for (const listener of editorListeners) listener.dispose()
       themeListener.dispose()
       hub.dispose()
     })

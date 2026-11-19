@@ -18,7 +18,7 @@ export interface CommandHint {
 const MAX_COMMANDS = 500
 
 const frontmatter = (file: string): CommandHint => {
-  let text = ''
+  let text: string
   try {
     text = fs.readFileSync(file, 'utf8')
   } catch {
@@ -68,12 +68,14 @@ const skillsIn = (dir: string, prefix: string, into: Map<string, string>): void 
 /** Installed plugins' folders, from the CLI's own registry; empty when it cannot be read. */
 const pluginFolders = (home: string): { name: string; installPath: string }[] => {
   try {
-    const registry = JSON.parse(fs.readFileSync(path.join(home, 'plugins', 'installed_plugins.json'), 'utf8'))
+    const registry = JSON.parse(fs.readFileSync(path.join(home, 'plugins', 'installed_plugins.json'), 'utf8')) as {
+      plugins?: Record<string, unknown>
+    }
     const plugins = registry.plugins ?? {}
     return Object.entries(plugins).flatMap(([id, installs]) => {
       const list = Array.isArray(installs) ? installs : [installs]
       const installPath = (list[0] as { installPath?: string } | undefined)?.installPath
-      return installPath ? [{ name: id.split('@')[0]!, installPath }] : []
+      return installPath ? [{ name: id.split('@')[0], installPath }] : []
     })
   } catch {
     return []

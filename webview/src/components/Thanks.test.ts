@@ -22,8 +22,8 @@ describe('the thanks menu', () => {
     expect(thanksUrl(SHARE)).toBeUndefined()
   })
 
-  it('shares the plugin page rather than a corner of it, and says what it is', () => {
-    expect(shareText(en)).toContain('https://plugins.jetbrains.com/plugin/33255-amazing-claude-code')
+  it('says what it shares, briefly', () => {
+    expect(shareText(en)).toContain('CC Panel')
     expect(shareText(en)).not.toContain('/reviews')
     expect(shareText(en).length).toBeLessThan(200)
   })
