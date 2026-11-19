@@ -82,11 +82,16 @@ export class ClaudeProcess {
     return true
   }
 
-  sendPrompt(text: string, images: { mediaType: string; data: string }[] = [], uuid?: string): boolean {
+  /**
+   * `context` is the note about the editor (see EditorContext.ts): a block of its own after the text and
+   * images, so the person's words stay their words in the transcript, its title and its search.
+   */
+  sendPrompt(text: string, images: { mediaType: string; data: string }[] = [], uuid?: string, context?: string): boolean {
     const content: Record<string, unknown>[] = [{ type: 'text', text }]
     for (const image of images) {
       content.push({ type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } })
     }
+    if (context) content.push({ type: 'text', text: context })
     return this.send({ type: 'user', ...(uuid ? { uuid } : {}), message: { role: 'user', content } })
   }
 

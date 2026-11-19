@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import * as path from 'node:path'
 import { ClaudeProcess } from './ClaudeProcess'
 import { listConversations, readPage, transcriptFile } from './History'
+import { type EditorSnapshot, descriptor, reminder } from './EditorContext'
 import { Settings, type SettingsStore } from './Settings'
 import {
   ASK_DISMISSED,
@@ -40,6 +41,10 @@ export interface HubOptions {
     language: () => string
     /** The editor's code font, used for code in the panel. */
     monoFamily: () => string
+    /** What the editor shows right now, or undefined when no file the agent can read is open. */
+    snapshot: () => EditorSnapshot | undefined
+    /** Writes unsaved files to disk, so the agent reads what is on screen. */
+    saveAll: () => Promise<void>
     openFile: (filePath: string, line?: number, column?: number) => void
     openExternal: (url: string) => void
     clipboardWrite: (text: string) => void
@@ -74,6 +79,17 @@ export class SessionHub {
 
   constructor(private readonly options: HubOptions) {
     this.settings = new Settings(options.store)
+  }
+
+  /** The open file or the selection changed: the chip next to the input field follows. */
+  editorChanged(): void {
+    const snapshot = this.options.editor?.snapshot()
+    this.options.post({ type: 'editorContext', ...(snapshot ? { context: descriptor(snapshot) } : {}) })
+  }
+
+  /** "Send to CC Panel" from the editor: a reference to the selection goes into the input field. */
+  sendSelection(selection: Record<string, unknown>): void {
+    this.options.post({ type: 'selection', ...selection })
   }
 
   /** The editor's theme changed: the panel follows it unless a theme was chosen in its settings. */
@@ -254,6 +270,7 @@ export class SessionHub {
       this.themeMessage(),
       this.typographyMessage(),
       { type: 'locale', language: this.settings.value.language ?? '', ideLanguage: this.ideLanguage() },
+      ...(this.options.editor ? [{ type: 'editorContext', ...(this.options.editor.snapshot() ? { context: descriptor(this.options.editor.snapshot()!) } : {}) }] : []),
       ...(this.settings.value.customModels ? [{ type: 'customModels', models: this.settings.value.customModels }] : []),
       this.sessionsMessage(),
       { type: 'activeTab', sessionId: this.activeTab },
@@ -267,6 +284,10 @@ export class SessionHub {
     const id = typeof message.id === 'string' ? message.id : `p-${Date.now()}`
     const uuid = typeof message.uuid === 'string' ? message.uuid : undefined
 
+    // What the editor shows at the moment of sending travels along, unless this is a slash command:
+    // that is an order to the conversation, and the terminal adds nothing to one either.
+    const seen = message.editor === true && !text.trimStart().startsWith('/') ? this.options.editor?.snapshot() : undefined
+
     // The page draws the message from this echo, so it is sent back before the agent answers.
     this.options.post({
       type: 'promptEcho',
@@ -276,15 +297,22 @@ export class SessionHub {
       text,
       tokens: message.tokens,
       quotes: message.quotes,
+      ...(seen ? { editor: descriptor(seen) } : {}),
     })
     this.options.post({ type: 'promptReceived', sessionId, id })
-
-    const process = tab.process ?? this.start(tab)
-    if (!process.sendPrompt(text, images, uuid)) {
-      this.options.post({ type: 'error', sessionId, message: 'The message could not be sent to claude.' })
-      return
-    }
     this.setStatus(tab, 'running')
+
+    // Unsaved files are written first, so the agent reads what is on screen (see editor-sync in the original).
+    const saved = this.options.editor?.saveAll() ?? Promise.resolve()
+    void saved
+      .catch((error) => this.options.log(`could not save files before the turn: ${String(error)}`))
+      .then(() => {
+        const process = tab.process ?? this.start(tab)
+        if (!process.sendPrompt(text, images, uuid, seen ? reminder(seen) : undefined)) {
+          this.options.post({ type: 'error', sessionId, message: 'The message could not be sent to claude.' })
+          this.setStatus(tab, 'idle')
+        }
+      })
   }
 
   /**

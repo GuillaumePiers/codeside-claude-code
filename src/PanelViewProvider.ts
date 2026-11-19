@@ -1,5 +1,6 @@
 import * as fs from 'node:fs'
 import * as vscode from 'vscode'
+import { type EditorSnapshot, MAX_SELECTION_CHARS } from './core/EditorContext'
 import { SessionHub } from './core/SessionHub'
 
 /**
@@ -7,6 +8,30 @@ import { SessionHub } from './core/SessionHub'
  * connects it to the SessionHub, which runs the `claude` CLI.
  */
 const SETTINGS_KEY = 'ccPanel.settings'
+
+/** The open file and selection, as the agent will be told about them; undefined for a file it cannot read. */
+const editorSnapshot = (): EditorSnapshot | undefined => {
+  const editor = vscode.window.activeTextEditor
+  if (!editor || editor.document.uri.scheme !== 'file') return undefined
+  const document = editor.document
+  const path = vscode.workspace.asRelativePath(document.uri, false)
+  const name = document.uri.path.split('/').pop() ?? path
+  const selection = editor.selection
+  if (selection.isEmpty) return { path, name }
+  const endLine = selection.end.character === 0 && selection.end.line > selection.start.line
+    ? selection.end.line - 1
+    : selection.end.line
+  const text = document.getText(selection)
+  return {
+    path,
+    name,
+    selection: {
+      startLine: selection.start.line + 1,
+      endLine: endLine + 1,
+      ...(text.length <= MAX_SELECTION_CHARS ? { text } : {}),
+    },
+  }
+}
 
 export class PanelViewProvider implements vscode.WebviewViewProvider {
   static readonly viewId = 'ccPanel.panel'
@@ -45,6 +70,10 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
           vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.Dark ||
           vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.HighContrast,
         language: () => vscode.env.language,
+        snapshot: () => editorSnapshot(),
+        saveAll: async () => {
+          await vscode.workspace.saveAll(false)
+        },
         monoFamily: () =>
           (vscode.workspace.getConfiguration('editor').get<string>('fontFamily') ?? '')
             .split(',')[0]!
@@ -65,7 +94,20 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
       }
     })
     const themeListener = vscode.window.onDidChangeActiveColorTheme(() => hub.themeChanged())
+    // The chip next to the input field follows the editor, after 150 ms of quiet: dragging a selection
+    // over forty lines would otherwise be forty messages.
+    let settle: ReturnType<typeof setTimeout> | undefined
+    const editorMoved = (): void => {
+      if (settle) clearTimeout(settle)
+      settle = setTimeout(() => hub.editorChanged(), 150)
+    }
+    const editorListeners = [
+      vscode.window.onDidChangeActiveTextEditor(editorMoved),
+      vscode.window.onDidChangeTextEditorSelection(editorMoved),
+    ]
     view.onDidDispose(() => {
+      if (settle) clearTimeout(settle)
+      editorListeners.forEach((listener) => listener.dispose())
       themeListener.dispose()
       hub.dispose()
     })
@@ -73,6 +115,31 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
 
   dispose(): void {
     this.hub?.dispose()
+  }
+
+  /**
+   * "Send Selection to CC Panel": a reference to the selected lines goes into the input field as a chip,
+   * `@src/file.ts (L12:5-L18:30)`, so the agent reads the real file around them.
+   */
+  async sendSelection(): Promise<void> {
+    const editor = vscode.window.activeTextEditor
+    if (!editor || editor.document.uri.scheme !== 'file') return
+    const selection = editor.selection
+    // Selections end on column 0 of the next line when whole lines are picked; count up to the last real line.
+    const endLine = selection.end.character === 0 && selection.end.line > selection.start.line
+      ? selection.end.line - 1
+      : selection.end.line
+    const wholeLines = selection.isEmpty || (selection.start.character === 0 && selection.end.character === 0)
+    // Show the panel first, so the page is there to take the chip.
+    await vscode.commands.executeCommand(`${PanelViewProvider.viewId}.focus`)
+    this.hub?.sendSelection({
+      path: vscode.workspace.asRelativePath(editor.document.uri, false),
+      startLine: selection.start.line + 1,
+      startColumn: selection.start.character + 1,
+      endLine: endLine + 1,
+      endColumn: selection.isEmpty ? 1 : selection.end.character + 1,
+      wholeLines,
+    })
   }
 
   private async openFile(filePath: string, line?: number, column?: number): Promise<void> {

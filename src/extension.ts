@@ -16,6 +16,7 @@ export function activate(context: vscode.ExtensionContext): void {
       webviewOptions: { retainContextWhenHidden: true },
     }),
     vscode.commands.registerCommand('ccPanel.showLog', () => log.show()),
+    vscode.commands.registerCommand('ccPanel.sendSelection', () => provider.sendSelection()),
     provider,
   )
 

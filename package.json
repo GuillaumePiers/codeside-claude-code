@@ -38,6 +38,10 @@
       {
         "command": "ccPanel.showLog",
         "title": "CC Panel: Show Log"
+      },
+      {
+        "command": "ccPanel.sendSelection",
+        "title": "Send Selection to CC Panel"
       }
     ],
     "configuration": {
@@ -49,7 +53,24 @@
           "description": "Path to the claude executable. Leave empty to use the one on your PATH."
         }
       }
-    }
+    },
+    "menus": {
+      "editor/context": [
+        {
+          "command": "ccPanel.sendSelection",
+          "when": "editorHasSelection",
+          "group": "navigation@100"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "ccPanel.sendSelection",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "editorTextFocus"
+      }
+    ]
   },
   "scripts": {
     "build:webview": "pnpm --filter ./webview build",
