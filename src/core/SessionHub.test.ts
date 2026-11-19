@@ -249,6 +249,135 @@ describe('SessionHub', () => {
     expect(Object.values(Object.values(book.projects)[0].days)[0].turns).toBe(1)
   })
 
+  const replies = (sessionId = 't1'): string[] =>
+    all('agent')
+      .filter((m) => m.sessionId === sessionId && !m.replay && (m.event as Message).type === 'assistant')
+      .map((m) => ((m.event as { message: { content: { text: string }[] } }).message.content[0].text))
+
+  it('holds a queued message until the turn ends, then sends it', async () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'slow turn' })
+    await waitFor(() => (find('status', (m) => m.state === 'running') ? true : undefined))
+    hub!.handle({ type: 'queuePrompt', sessionId: 't1', id: 'q1', text: 'after', tokens: [{ value: 'after' }] })
+    expect(find('queue')).toEqual({ type: 'queue', sessionId: 't1', items: [{ id: 'q1', text: 'after', images: 0, tokens: [{ value: 'after' }] }] })
+    await waitFor(() => (replies().length === 2 ? true : undefined))
+    expect(replies()).toEqual(['slow: slow turn', 'echo: after'])
+    expect(all('queue').at(-1)).toEqual({ type: 'queue', sessionId: 't1', items: [] })
+    expect(find('promptEcho', (m) => m.id === 'q1')).toMatchObject({ text: 'after', uuid: expect.stringMatching(/^[0-9a-f-]{36}$/) as string })
+  })
+
+  it('sends a queued message at once into a free tab', async () => {
+    make().handle({ type: 'queuePrompt', sessionId: 't1', id: 'q1', text: 'now' })
+    await waitFor(() => (replies().length === 1 ? true : undefined))
+    expect(replies()).toEqual(['echo: now'])
+  })
+
+  it('makes a slash command typed mid-turn wait for the turn to end', async () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'slow turn' })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: '/compact' })
+    expect(find('queue')).toMatchObject({ items: [{ id: 'p2', text: '/compact' }] })
+    await waitFor(() => (replies().length === 2 ? true : undefined))
+    expect(replies()[1]).toBe('echo: /compact')
+  })
+
+  it('hands a queued message back for editing, drops one, and reorders', async () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'slow turn' })
+    for (const id of ['a', 'b', 'c']) hub!.handle({ type: 'queuePrompt', sessionId: 't1', id, text: id, quotes: ['q'] })
+    hub!.handle({ type: 'takeQueued', sessionId: 't1', id: 'a' })
+    expect(find('queuedTaken')).toEqual({ type: 'queuedTaken', sessionId: 't1', id: 'a', before: 'b', text: 'a', quotes: ['q'] })
+    hub!.handle({ type: 'unqueuePrompt', sessionId: 't1', id: 'b' })
+    hub!.handle({ type: 'queuePrompt', sessionId: 't1', id: 'd', text: 'd' })
+    hub!.handle({ type: 'reorderQueue', sessionId: 't1', ids: ['d', 'c'] })
+    expect((all('queue').at(-1) as { items: { id: string }[] }).items.map((i) => i.id)).toEqual(['d', 'c'])
+    await waitFor(() => (replies().length === 3 ? true : undefined))
+    expect(replies()).toEqual(['slow: slow turn', 'echo: d', 'echo: c'])
+  })
+
+  it('forgets the queue of a closed tab', () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'slow turn' })
+    hub!.handle({ type: 'queuePrompt', sessionId: 't1', id: 'q1', text: 'later' })
+    hub!.handle({ type: 'closeSession', sessionId: 't1' })
+    hub!.handle({ type: 'queuePrompt', sessionId: 't2', id: 'q2', text: 'x' })
+    expect(find('queue', (m) => m.sessionId === 't1' && (m.items as unknown[]).length === 0)).toBeUndefined()
+  })
+
+  it('runs a ! command in the project and answers with its output', async () => {
+    make().handle({ type: 'bash', sessionId: 't1', id: 'b1', command: 'pwd; echo err >&2; exit 2' })
+    const result = await waitFor(() => find('bashResult'), 20_000)
+    expect(result).toMatchObject({ sessionId: 't1', id: 'b1', exitCode: 2, stderr: 'err\n' })
+    expect(String(result.stdout).trim()).toBe(project)
+  })
+
+  it('asks a side question beside the conversation, with its thread', async () => {
+    make().handle({
+      type: 'sideQuestion',
+      sessionId: 't1',
+      id: 's1',
+      question: 'why?',
+      history: [{ question: 'a', response: 'b' }, { question: '', response: 'dropped' }],
+    })
+    expect(await waitFor(() => find('sideAnswer'))).toEqual({ type: 'sideAnswer', sessionId: 't1', id: 's1', outcome: 'answered', text: 'aside: why? (1 before)' })
+    expect(find('sideProgress')).toEqual({ type: 'sideProgress', sessionId: 't1', id: 's1', status: 'started' })
+    // Progress is ours to route, not the feed's.
+    expect(find('agent', (m) => (m.event as Message).subtype === 'control_request_progress')).toBeUndefined()
+  })
+
+  it('says how a side question ended when it did not answer', async () => {
+    make().handle({ type: 'sideQuestion', sessionId: 't1', id: 's1', question: 'synthetic one', history: [] })
+    hub!.handle({ type: 'sideQuestion', sessionId: 't1', id: 's2', question: 'please refuse', history: [] })
+    hub!.handle({ type: 'sideQuestion', sessionId: 't1', id: 's3', question: 'slow one', history: [] })
+    await waitFor(() => (find('sideProgress', (m) => m.id === 's3') ? true : undefined))
+    hub!.handle({ type: 'sideQuestionCancel', sessionId: 't1', id: 's3' })
+    await waitFor(() => (all('sideAnswer').length === 3 ? true : undefined))
+    expect(find('sideAnswer', (m) => m.id === 's1')).toMatchObject({ outcome: 'empty', text: 'aside: synthetic one (0 before)' })
+    expect(find('sideAnswer', (m) => m.id === 's2')).toMatchObject({ outcome: 'failed', reason: 'refused', message: 'no thanks' })
+    expect(find('sideAnswer', (m) => m.id === 's3')).toMatchObject({ outcome: 'cancelled' })
+  })
+
+  it('forks a conversation from a message: inherits up to it, then runs as a new one', async () => {
+    const argsFile = path.join(home, 'args.jsonl')
+    process.env.FAKE_CLAUDE_ARGS = argsFile
+    const folder = path.join(home, 'projects', slugFor(project))
+    const line = (uuid: string, parent: string | null, type: string, text: string): Message => ({
+      parentUuid: parent, isSidechain: false, type, uuid, message: { role: type, content: text },
+    })
+    writeJsonl(path.join(folder, 'fake-session-1.jsonl'), [
+      line('11111111-1111-4111-8111-111111111111', null, 'user', 'first'),
+      line('22222222-2222-4222-8222-222222222222', '11111111-1111-4111-8111-111111111111', 'assistant', 'answer one'),
+      line('33333333-3333-4333-8333-333333333333', '22222222-2222-4222-8222-222222222222', 'user', 'second'),
+    ])
+    try {
+      make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      await waitFor(() => find('conversation', (m) => m.sessionId === 't1'))
+      hub!.handle({ type: 'newSession', sessionId: 'f1', kind: 'branch', title: 'Fork', parentId: 't1', before: '33333333-3333-4333-8333-333333333333', quote: 'q' })
+
+      expect(all('sessions').at(-1)).toMatchObject({
+        sessions: [{ id: 't1', kind: 'main', depth: 0 }, { id: 'f1', kind: 'branch', parentId: 't1', groupId: 't1', depth: 1, quote: 'q' }],
+      })
+      const replayed = all('agent').filter((m) => m.sessionId === 'f1').map((m) => m.event as Message)
+      expect(replayed.map((e) => e.uuid ?? e.type)).toEqual(['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', 'fork_seam'])
+      expect(replayed.at(-1)).toEqual({ type: 'fork_seam', source: 'fake-session-1', title: '', cut: true })
+      expect(find('replayFinished', (m) => m.sessionId === 'f1')).toBeDefined()
+
+      hub!.handle({ type: 'prompt', sessionId: 'f1', id: 'p2', text: 'in the fork' })
+      expect(await waitFor(() => find('conversation', (m) => m.sessionId === 'f1'))).toMatchObject({ conversationId: 'fake-fork-1' })
+      const launches = fs.readFileSync(argsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[])
+      const fork = launches.find((args) => args.includes('--fork-session'))!
+      expect(fork.slice(fork.indexOf('--resume'))).toEqual(['--resume', 'fake-session-1', '--fork-session', '--resume-session-at', '22222222-2222-4222-8222-222222222222'])
+    } finally {
+      delete process.env.FAKE_CLAUDE_ARGS
+    }
+  })
+
+  it('says a fork carries the whole conversation when its message is not there', async () => {
+    writeJsonl(path.join(home, 'projects', slugFor(project), 'fake-session-1.jsonl'), [
+      { parentUuid: null, type: 'user', uuid: '11111111-1111-4111-8111-111111111111', message: { content: 'x' } },
+    ])
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+    await waitFor(() => find('conversation', (m) => m.sessionId === 't1'))
+    hub!.handle({ type: 'newSession', sessionId: 'f1', kind: 'branch', title: '', parentId: 't1', before: '99999999-9999-4999-8999-999999999999' })
+    expect(find('error', (m) => m.sessionId === 'f1')).toEqual({ type: 'error', sessionId: 'f1', message: 'FORK_WHOLE' })
+  })
+
   it('logs what it does not handle yet', () => {
     make().handle({ type: 'somethingNew', x: 1 })
     expect(logged).toEqual(['not handled yet: {"type":"somethingNew","x":1}'])

@@ -16,10 +16,27 @@ export interface ClaudeProcessOptions {
   mode?: string
   /** A conversation to continue, by the CLI's own conversation id. */
   resume?: string
+  /**
+   * A fork: the conversation it branches off, started as a new one (`--fork-session`), and the line of
+   * that conversation it ends on (`--resume-session-at`) - absent for all of it.
+   */
+  fork?: { from: string; at?: string }
   onEvent: (event: Record<string, unknown>) => void
   onStderr: (text: string) => void
   onExit: (code: number) => void
 }
+
+/** One answer to a control request of ours: the CLI's response, or why there is none. */
+export interface ControlAnswer {
+  response?: Record<string, unknown>
+  error?: string
+  /** Nothing came back in time. */
+  timedOut?: boolean
+  /** The process was gone, or went away before answering. */
+  ended?: boolean
+}
+
+const NO_PROCESS = 'no live session'
 
 export const cliMode = (mode: string): string => (mode === 'manual' ? 'default' : mode)
 
@@ -27,7 +44,7 @@ export class ClaudeProcess {
   private readonly child: ChildProcessWithoutNullStreams
   private pending = ''
   /** Our own control requests waiting for the CLI's answer, by request id. */
-  private readonly awaiting = new Map<string, (response: Record<string, unknown> | undefined) => void>()
+  private readonly awaiting = new Map<string, (answer: ControlAnswer) => void>()
   private nextRequest = 0
 
   constructor(options: ClaudeProcessOptions) {
@@ -45,6 +62,10 @@ export class ClaudeProcess {
     if (options.effort && options.effort !== 'auto') args.push('--effort', options.effort === 'ultracode' ? 'xhigh' : options.effort)
     if (options.mode) args.push('--permission-mode', cliMode(options.mode))
     if (options.resume) args.push('--resume', options.resume)
+    else if (options.fork) {
+      args.push('--resume', options.fork.from, '--fork-session')
+      if (options.fork.at) args.push('--resume-session-at', options.fork.at)
+    }
 
     this.child = spawn(options.executable, args, {
       cwd: options.cwd,
@@ -76,7 +97,10 @@ export class ClaudeProcess {
       options.onStderr(`claude could not start: ${error.message}`)
       options.onExit(-1)
     })
-    this.child.on('exit', (code) => options.onExit(code ?? -1))
+    this.child.on('exit', (code) => {
+      this.endAll()
+      options.onExit(code ?? -1)
+    })
   }
 
   /** Writes one message to the CLI, in the format the SDK uses. */
@@ -103,23 +127,41 @@ export class ClaudeProcess {
    * Asks the CLI something over the control channel (get_usage, for one). Resolves with its answer, or
    * undefined on an error or after `timeoutMs`: a forgotten answer must not hang anything.
    */
-  control(subtype: string, request: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<Record<string, unknown> | undefined> {
-    const requestId = `cc-${subtype}-${++this.nextRequest}`
+  async control(subtype: string, request: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<Record<string, unknown> | undefined> {
+    return (await this.request(subtype, request, timeoutMs)).response
+  }
+
+  /**
+   * The same, with the CLI's error when it refused. `requestId` lets the caller cancel it later (see
+   * [cancel]); the request is cancelled on the CLI's side too when the time runs out.
+   */
+  request(
+    subtype: string,
+    request: Record<string, unknown> = {},
+    timeoutMs = 15_000,
+    requestId = `cc-${subtype}-${++this.nextRequest}`,
+  ): Promise<ControlAnswer> {
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.awaiting.delete(requestId)
-        resolve(undefined)
+        this.cancel(requestId)
+        resolve({ error: `${subtype} timed out`, timedOut: true })
       }, timeoutMs)
-      this.awaiting.set(requestId, (response) => {
+      this.awaiting.set(requestId, (answer) => {
         clearTimeout(timer)
-        resolve(response)
+        resolve(answer)
       })
       if (!this.send({ type: 'control_request', request_id: requestId, request: { subtype, ...request } })) {
         this.awaiting.delete(requestId)
         clearTimeout(timer)
-        resolve(undefined)
+        resolve({ error: NO_PROCESS, ended: true })
       }
     })
+  }
+
+  /** Takes back one of our control requests still out; the CLI then answers it with an error. */
+  cancel(requestId: string): void {
+    this.send({ type: 'control_cancel_request', request_id: requestId })
   }
 
   /** The CLI answered one of our control requests; returns whether it was ours. */
@@ -129,8 +171,20 @@ export class ClaudeProcess {
     const waiter = this.awaiting.get(requestId)
     if (!waiter) return false
     this.awaiting.delete(requestId)
-    waiter(response?.subtype === 'success' ? ((response.response as Record<string, unknown>) ?? {}) : undefined)
+    waiter(
+      response?.subtype === 'success'
+        ? { response: (response.response as Record<string, unknown>) ?? {} }
+        : { error: typeof response?.error === 'string' ? response.error : 'refused' },
+    )
     return true
+  }
+
+  /** Every request still out is told the process is gone. */
+  private endAll(): void {
+    for (const [id, waiter] of this.awaiting) {
+      this.awaiting.delete(id)
+      waiter({ error: NO_PROCESS, ended: true })
+    }
   }
 
   /** Answers one control_request from the CLI (a permission question). */

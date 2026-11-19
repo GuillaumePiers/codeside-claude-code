@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { parseUsage } from './Usage'
 import { AlertThrottle, SOUND_FILES } from './Sounds'
 import * as path from 'node:path'
@@ -6,6 +7,9 @@ import { ClaudeProcess } from './ClaudeProcess'
 import { claudeHome, conversationFiles, listConversations, readPage, transcriptFile } from './History'
 import { scanCommands } from './Commands'
 import { Plugins } from './Plugins'
+import { FORK_WHOLE, type ForkOrigin, inheritedUuids, resolveFork, seamEvent } from './Fork'
+import { type QueueEntry, SessionQueue } from './Queue'
+import { runShell } from './Shell'
 import { StatsCollector } from './stats/StatsCollector'
 import { StatsLedger } from './stats/StatsLedger'
 import { TranscriptTokens, millions } from './stats/TranscriptTokens'
@@ -81,22 +85,49 @@ type Message = Record<string, unknown> & { type?: string }
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 
+/** What a tab keeps between restarts. */
+interface TabState {
+  id: string
+  title: string
+  conversationId?: string
+  model: string
+  effort: string
+  mode: string
+  /** The tab it was forked from; absent for a root tab. */
+  parentId?: string
+  /** The root of the chain: forks and forks of forks share it. */
+  groupId?: string
+  depth?: number
+  quote?: string
+  /** Where the fork comes from, fixed when it was made (see Fork.ts). */
+  fork?: ForkOrigin
+}
+
 export interface SavedTabs {
-  tabs: { id: string; title: string; conversationId?: string; model: string; effort: string; mode: string }[]
+  tabs: TabState[]
   activeTab: string
   drafts: Record<string, unknown>
 }
 
-interface Tab {
-  id: string
-  title: string
-  conversationId?: string
+interface Tab extends TabState {
   process?: ClaudeProcess
   status: 'idle' | 'running'
-  model: string
-  effort: string
-  mode: string
 }
+
+/** How long a side question (`/btw`) is waited for: a call to the model over the whole conversation. */
+const SIDE_QUESTION_TIMEOUT_MS = 660_000
+/** The earlier exchanges of a `/btw` thread passed on, and how long each may be. */
+const SIDE_HISTORY_KEPT = 10
+const SIDE_TEXT_LIMIT = 20_000
+
+/** The seam put back where a born fork's own part begins: after the line it was cut at. */
+const withSeam = (events: Record<string, unknown>[], fork: ForkOrigin): Record<string, unknown>[] => {
+  if (!fork.at) return [seamEvent(fork), ...events]
+  const at = events.findIndex((event) => event.uuid === fork.at)
+  return at < 0 ? events : [...events.slice(0, at + 1), seamEvent(fork), ...events.slice(at + 1)]
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export class SessionHub {
   private readonly tabs = new Map<string, Tab>()
@@ -113,6 +144,9 @@ export class SessionHub {
   private readonly ledger: StatsLedger
   private readonly tokens: TranscriptTokens
   private readonly stats: StatsCollector
+  private readonly queue = new SessionQueue()
+  /** Side questions still out, by the page's id: the tab and the control request answering it. */
+  private readonly asides = new Map<string, { tab: Tab; requestId: string }>()
 
   constructor(private readonly options: HubOptions) {
     this.settings = new Settings(options.store)
@@ -154,13 +188,14 @@ export class SessionHub {
   /** Written on every change, so a crash loses nothing either. */
   private saveTabs(): void {
     this.options.tabStore?.set({
-      tabs: [...this.tabs.values()].map(({ id, title, conversationId, model, effort, mode }) => ({
+      tabs: [...this.tabs.values()].map(({ id, title, conversationId, model, effort, mode, parentId, groupId, depth, quote, fork }) => ({
         id,
         title,
         conversationId,
         model,
         effort,
         mode,
+        ...(parentId ? { parentId, groupId, depth, quote, fork } : {}),
       })),
       activeTab: this.activeTab,
       drafts: this.drafts,
@@ -193,9 +228,33 @@ export class SessionHub {
         this.prompt(sessionId, message)
         return
       case 'newSession':
-        this.tab(sessionId).title = str(message.title)
-        this.options.post(this.sessionsMessage())
+        this.open(sessionId, message)
         return
+      case 'queuePrompt':
+        this.enqueue(sessionId, message)
+        return
+      case 'unqueuePrompt':
+        this.queue.remove(sessionId, str(message.id))
+        this.options.post(this.queue.message(sessionId))
+        return
+      case 'takeQueued':
+        this.takeQueued(sessionId, str(message.id))
+        return
+      case 'reorderQueue':
+        this.queue.reorder(sessionId, Array.isArray(message.ids) ? message.ids.map(String) : [])
+        this.options.post(this.queue.message(sessionId))
+        return
+      case 'bash':
+        void this.bash(sessionId, str(message.id), str(message.command))
+        return
+      case 'sideQuestion':
+        void this.sideQuestion(sessionId, str(message.id), str(message.question), message.history)
+        return
+      case 'sideQuestionCancel': {
+        const aside = this.asides.get(str(message.id))
+        if (aside) aside.tab.process?.cancel(aside.requestId)
+        return
+      }
       case 'renameSession':
       case 'nameSession':
         this.tab(sessionId).title = str(message.title)
@@ -461,44 +520,129 @@ export class SessionHub {
   private replayTabs(): void {
     for (const tab of this.tabs.values()) {
       const sessionId = tab.id
+      if (!tab.conversationId && tab.fork) {
+        this.replayFork(tab)
+        continue
+      }
       const file = tab.conversationId ? transcriptFile(this.options.cwd, tab.conversationId) : undefined
       if (!file) continue
       const page = readPage(file)
+      const events = tab.fork ? withSeam(page.events, tab.fork) : page.events
       this.options.post([
         { type: 'conversation', sessionId, conversationId: tab.conversationId },
         ...(tab.model ? [{ type: 'model', sessionId, model: tab.model, applied: true, born: true }] : []),
         { type: 'restoreStarted', sessionId, from: 0 },
-        ...page.events.map((event) => ({ type: 'agent', sessionId, event, replay: true })),
-        { type: 'restoreFinished', sessionId, upTo: page.events.length },
+        ...events.map((event) => ({ type: 'agent', sessionId, event, replay: true })),
+        { type: 'restoreFinished', sessionId, upTo: events.length },
         { type: 'replayFinished', sessionId, ...(page.cursor ? { cursor: page.cursor } : {}) },
       ])
     }
   }
 
-  private prompt(sessionId: string, message: Message): void {
+  /**
+   * A tab opened by the page; a fork when it names a parent. The fork's end is fixed now (see Fork.ts),
+   * and what it inherits is played into its feed at once, under the seam that marks where its own part
+   * begins. Its process comes up with its first message.
+   */
+  private open(sessionId: string, message: Message): void {
     const tab = this.tab(sessionId)
-    const text = typeof message.text === 'string' ? message.text : ''
-    const images = Array.isArray(message.images) ? (message.images as { mediaType: string; data: string }[]) : []
-    const id = typeof message.id === 'string' ? message.id : `p-${Date.now()}`
-    const uuid = typeof message.uuid === 'string' ? message.uuid : undefined
+    tab.title = str(message.title)
+    const parentId = str(message.parentId)
+    const parent = parentId ? this.tabs.get(parentId) : undefined
+    if (parentId) {
+      tab.parentId = parentId
+      tab.groupId = parent?.groupId ?? parentId
+      tab.depth = (parent?.depth ?? 0) + 1
+      tab.quote = str(message.quote) || undefined
+      // Field by field: what the request names, otherwise the parent's - a fork is the same conversation.
+      tab.model = str(message.model) || parent?.model || tab.model
+      tab.effort = str(message.effort) || parent?.effort || tab.effort
+      tab.mode = str(message.mode) || parent?.mode || tab.mode
+      this.stats.noteSessionOpened(sessionId, parentId, tab.groupId, tab.depth)
+    }
+    this.options.post(this.sessionsMessage())
+    if (!parent?.conversationId) return
 
+    const file = transcriptFile(this.options.cwd, parent.conversationId)
+    const { origin, missed } = resolveFork(file, parent.conversationId, parent.title, str(message.before) || undefined)
+    tab.fork = origin
+    this.saveTabs()
+    this.replayFork(tab)
+    if (missed) this.options.post({ type: 'error', sessionId, message: FORK_WHOLE })
+  }
+
+  /** What a fork not yet started inherits, played into its feed, and the seam under it. */
+  private replayFork(tab: Tab): void {
+    const fork = tab.fork
+    if (!fork) return
+    const file = transcriptFile(this.options.cwd, fork.source)
+    const kept = file ? inheritedUuids(file, fork.at) : new Set<string>()
+    const inherited = file ? readPage(file, undefined, Number.MAX_SAFE_INTEGER).events.filter((event) => kept.has(str(event.uuid))) : []
+    const events = [...inherited.slice(-200), seamEvent(fork)]
+    this.options.post([
+      ...(tab.model ? [{ type: 'model', sessionId: tab.id, model: tab.model, applied: true, born: true }] : []),
+      { type: 'restoreStarted', sessionId: tab.id, from: 0 },
+      ...events.map((event) => ({ type: 'agent', sessionId: tab.id, event, replay: true })),
+      { type: 'restoreFinished', sessionId: tab.id, upTo: events.length },
+      { type: 'replayFinished', sessionId: tab.id },
+    ])
+  }
+
+  /** A message as the page sends it, read once: what goes into the queue or straight to the agent. */
+  private entryOf(message: Message): QueueEntry & { uuid?: string } {
+    const text = str(message.text)
     // What the editor shows at the moment of sending travels along, unless this is a slash command:
     // that is an order to the conversation, and the terminal adds nothing to one either.
     const seen = message.editor === true && !text.trimStart().startsWith('/') ? this.options.editor?.snapshot() : undefined
+    return {
+      id: str(message.id) || `p-${Date.now()}`,
+      text,
+      images: Array.isArray(message.images) ? (message.images as { mediaType: string; data: string }[]) : [],
+      tokens: message.tokens,
+      quotes: Array.isArray(message.quotes) ? message.quotes.map(String) : undefined,
+      ...(seen ? { context: reminder(seen), editor: descriptor(seen) } : {}),
+      ...(typeof message.uuid === 'string' ? { uuid: message.uuid } : {}),
+    }
+  }
+
+  /**
+   * A message from the page. A slash command while a turn runs waits for it to end: sent mid-turn the
+   * CLI hands the agent the bare text rather than running the command.
+   */
+  private prompt(sessionId: string, message: Message): void {
+    const tab = this.tab(sessionId)
+    const entry = this.entryOf(message)
+    if (!entry.text.trim() && entry.images.length === 0) return
+    if (tab.status === 'running' && entry.text.trimStart().startsWith('/')) {
+      this.queue.add(sessionId, entry)
+      this.options.post(this.queue.message(sessionId))
+      return
+    }
+    this.deliver(tab, entry)
+  }
+
+  /** The message into the process, with nothing decided about it any more: the queue sends through here too. */
+  private deliver(tab: Tab, entry: QueueEntry & { uuid?: string }): void {
+    const sessionId = tab.id
+    // The name the message goes into the conversation under, and the one a rewind finds it by.
+    const uuid = entry.uuid && UUID.test(entry.uuid) ? entry.uuid : randomUUID()
+    // Said into a running turn: the CLI files it between the turn's steps.
+    const steering = tab.status === 'running'
 
     // The page draws the message from this echo, so it is sent back before the agent answers.
     this.options.post({
       type: 'promptEcho',
       sessionId,
-      id,
+      id: entry.id,
       uuid,
-      text,
-      tokens: message.tokens,
-      quotes: message.quotes,
-      ...(seen ? { editor: descriptor(seen) } : {}),
+      text: entry.text,
+      tokens: entry.tokens,
+      quotes: entry.quotes,
+      ...(steering ? { steering: true } : {}),
+      ...(entry.editor ? { editor: entry.editor } : {}),
     })
-    this.options.post({ type: 'promptReceived', sessionId, id })
-    this.stats.notePrompt(sessionId, text, images.length)
+    this.options.post({ type: 'promptReceived', sessionId, id: entry.id })
+    this.stats.notePrompt(sessionId, entry.text, entry.images.length)
     this.setStatus(tab, 'running')
 
     // Unsaved files are written first, so the agent reads what is on screen (see editor-sync in the original).
@@ -507,11 +651,112 @@ export class SessionHub {
       .catch((error) => this.options.log(`could not save files before the turn: ${String(error)}`))
       .then(() => {
         const process = tab.process ?? this.start(tab)
-        if (!process.sendPrompt(text, images, uuid, seen ? reminder(seen) : undefined)) {
+        if (!process.sendPrompt(entry.text, entry.images, uuid, entry.context)) {
           this.options.post({ type: 'error', sessionId, message: 'The message could not be sent to claude.' })
           this.setStatus(tab, 'idle')
         }
       })
+  }
+
+  // --- The queue ------------------------------------------------------------------
+
+  /** A message to be said when the agent comes free; at once when it already is. */
+  private enqueue(sessionId: string, message: Message): void {
+    const entry = this.entryOf(message)
+    if (!entry.text.trim() && entry.images.length === 0) return
+    this.queue.add(sessionId, entry, str(message.before) || undefined)
+    this.options.post(this.queue.message(sessionId))
+    this.runQueued(this.tab(sessionId))
+  }
+
+  /** The pencil on a queued message: back into the field, whole, and out of the queue meanwhile. */
+  private takeQueued(sessionId: string, id: string): void {
+    const taken = this.queue.takeOut(sessionId, id)
+    // Already fired while the press was on its way: the list the page has says so.
+    if (!taken) return
+    this.options.post(this.queue.message(sessionId))
+    this.options.post({
+      type: 'queuedTaken',
+      sessionId,
+      id,
+      ...(taken.before ? { before: taken.before } : {}),
+      text: taken.entry.text,
+      ...(taken.entry.tokens !== undefined ? { tokens: taken.entry.tokens } : {}),
+      ...(taken.entry.quotes ? { quotes: taken.entry.quotes } : {}),
+    })
+  }
+
+  /** The next queued message, when the tab is free to take it. */
+  private runQueued(tab: Tab): void {
+    if (tab.status === 'running' || !this.tabs.has(tab.id)) return
+    const next = this.queue.take(tab.id)
+    if (!next) return
+    this.options.post(this.queue.message(tab.id))
+    this.deliver(tab, next)
+  }
+
+  // --- Beside the conversation ------------------------------------------------------
+
+  private sideProgress(tab: Tab, event: Message): void {
+    const requestId = str(event.request_id)
+    const found = [...this.asides].find(([, aside]) => aside.requestId === requestId)
+    if (!found || !str(event.status)) return
+    const num = (value: unknown): number | undefined => (typeof value === 'number' ? value : undefined)
+    this.options.post({
+      type: 'sideProgress',
+      sessionId: tab.id,
+      id: found[0],
+      status: str(event.status),
+      ...(num(event.attempt) !== undefined ? { attempt: num(event.attempt) } : {}),
+      ...(num(event.max_retries) !== undefined ? { maxRetries: num(event.max_retries) } : {}),
+      ...(num(event.retry_delay_ms) !== undefined ? { delayMs: num(event.retry_delay_ms) } : {}),
+      ...(num(event.error_status) !== undefined ? { errorStatus: num(event.error_status) } : {}),
+    })
+  }
+
+  /** `!command`: run by the panel in the project's folder, not by the agent. */
+  private async bash(sessionId: string, id: string, command: string): Promise<void> {
+    if (!command.trim()) return
+    const result = await runShell(command, this.options.cwd)
+    this.options.post({ type: 'bashResult', sessionId, id, ...result })
+  }
+
+  /**
+   * `/btw`: a question beside the conversation, through the CLI's `side_question` control request - the
+   * turn is not stopped, no tool runs, nothing is written into the transcript. `history` is the thread's
+   * earlier exchanges, which the CLI keeps no copy of.
+   */
+  private async sideQuestion(sessionId: string, id: string, question: string, history: unknown): Promise<void> {
+    if (!id || !question.trim() || this.asides.has(id)) return
+    const tab = this.tab(sessionId)
+    const process = tab.process ?? this.start(tab)
+    const requestId = randomUUID()
+    this.asides.set(id, { tab, requestId })
+    const exchanges = (Array.isArray(history) ? (history as Message[]) : [])
+      .map((exchange) => ({
+        question: str(exchange?.question).slice(0, SIDE_TEXT_LIMIT),
+        response: str(exchange?.response).slice(0, SIDE_TEXT_LIMIT),
+        notice: str(exchange?.notice).slice(0, SIDE_TEXT_LIMIT),
+      }))
+      .filter((exchange) => exchange.question.trim() && exchange.response.trim())
+      .slice(-SIDE_HISTORY_KEPT)
+      .map(({ question: q, response, notice }) => ({ question: q, response, ...(notice.trim() ? { fallback_notice: notice } : {}) }))
+
+    const answer = await process.request('side_question', { question, history: exchanges }, SIDE_QUESTION_TIMEOUT_MS, requestId)
+    this.asides.delete(id)
+    const base = { type: 'sideAnswer', sessionId, id }
+    if (answer.response) {
+      const text = str(answer.response.response).trim()
+      const notice = str((answer.response.refusal_fallback as Message | undefined)?.content).trim()
+      if (!text) this.options.post({ ...base, outcome: 'empty' })
+      else if (answer.response.synthetic === true) this.options.post({ ...base, outcome: 'empty', text })
+      else this.options.post({ ...base, outcome: 'answered', text, ...(notice ? { notice } : {}) })
+    } else if (answer.error === 'Side question cancelled') {
+      this.options.post({ ...base, outcome: 'cancelled' })
+    } else {
+      const reason = answer.timedOut ? 'timeout' : answer.ended ? 'ended' : 'refused'
+      this.options.post({ ...base, outcome: 'failed', reason, message: answer.error ?? '' })
+    }
   }
 
   /**
@@ -554,6 +799,7 @@ export class SessionHub {
   private close(sessionId: string): void {
     this.tabs.get(sessionId)?.process?.kill()
     this.tabs.delete(sessionId)
+    this.queue.clear(sessionId)
     this.stats.noteSessionClosed(sessionId)
     delete this.drafts[sessionId]
     this.options.post(this.sessionsMessage())
@@ -570,6 +816,8 @@ export class SessionHub {
       effort: tab.effort,
       mode: tab.mode,
       resume: tab.conversationId,
+      // A fork not started yet comes up as a new conversation holding its source up to the line it was cut at.
+      fork: !tab.conversationId && tab.fork?.at ? { from: tab.fork.source, at: tab.fork.at } : undefined,
       onEvent: (event) => this.onEvent(tab, event),
       onStderr: (text) => this.options.log(`claude stderr (${tab.id}): ${text.trim()}`),
       onExit: (code) => {
@@ -598,6 +846,11 @@ export class SessionHub {
     }
     if (event.type === 'control_response') {
       tab.process?.handleControlResponse(event)
+      return
+    }
+    // How a request of ours is getting on: only side questions ask to be told.
+    if (event.subtype === 'control_request_progress') {
+      this.sideProgress(tab, event)
       return
     }
 
@@ -737,6 +990,8 @@ export class SessionHub {
       this.withdrawAll(tab)
     }
     tab.conversationId = conversationId
+    // Another conversation now: whatever this tab was forked from is not its story any more.
+    tab.fork = undefined
     if (title) tab.title = title
 
     this.options.post({ type: 'sessionReset', sessionId })
@@ -931,6 +1186,8 @@ export class SessionHub {
     tab.status = status
     this.stats.noteStatus(tab.id, status === 'running')
     this.options.post({ type: 'status', sessionId: tab.id, state: status })
+    // The turn is over, whichever way it ended: what was queued behind it goes now.
+    if (status === 'idle') this.runQueued(tab)
   }
 
   private preferencesMessage(): Record<string, unknown> {
@@ -983,9 +1240,11 @@ export class SessionHub {
         id: tab.id,
         title: tab.title,
         titleSource: tab.title ? 'heuristic' : 'default',
-        kind: 'main',
-        groupId: tab.id,
-        depth: 0,
+        kind: tab.parentId ? 'branch' : 'main',
+        ...(tab.parentId ? { parentId: tab.parentId } : {}),
+        groupId: tab.groupId ?? tab.id,
+        depth: tab.depth ?? 0,
+        ...(tab.quote ? { quote: tab.quote } : {}),
         status: tab.status,
         awaitsYou: false,
       })),

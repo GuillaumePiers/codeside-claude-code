@@ -98,6 +98,8 @@ export class StatsCollector {
   /** The day each tab's conversation was last counted under: a conversation counts once a day. */
   private readonly countedSessions = new Map<string, string>()
   private turnEnds: number[] = []
+  /** Forks made in each conversation tree, by its root. */
+  private readonly forksByGroup = new Map<string, number>()
   private readonly ticker: ReturnType<typeof setInterval>
   private readonly clock: () => number
   readonly projectKey: string
@@ -379,6 +381,19 @@ export class StatsCollector {
     this.running.add(sessionId)
     this.update((day) => day.minutes.mark(this.minuteOfDay()))
     this.markConversation(sessionId, this.clock())
+  }
+
+  /** A fork opened: written down as it opens, whether or not anything is ever said in it. */
+  noteSessionOpened(sessionId: string, parentId: string | undefined, groupId: string, depth: number): void {
+    if (!parentId) return
+    const inTree = (this.forksByGroup.get(groupId) ?? 0) + 1
+    this.forksByGroup.set(groupId, inTree)
+    this.update((day) => {
+      day.forks++
+      day.maxForksInTree = Math.max(day.maxForksInTree, inTree)
+      day.maxDepth = Math.max(day.maxDepth, depth)
+      day.minutes.mark(this.minuteOfDay())
+    })
   }
 
   noteSessionClosed(sessionId: string): void {

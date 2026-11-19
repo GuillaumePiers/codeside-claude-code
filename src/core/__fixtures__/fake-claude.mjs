@@ -56,8 +56,9 @@ if (!args.includes('--print')) {
   process.exit(2)
 }
 
-// The conversation: one JSON object per line on stdin, events back on stdout.
-const session = 'fake-session-1'
+// The conversation: one JSON object per line on stdin, events back on stdout. A fork is a new one.
+const session = args.includes('--fork-session') ? 'fake-fork-1' : 'fake-session-1'
+const asides = new Map()
 let waiting
 const lines = readline.createInterface({ input: process.stdin })
 lines.on('line', (line) => {
@@ -76,6 +77,25 @@ lines.on('line', (line) => {
           },
         },
       })
+    } else if (subtype === 'side_question') {
+      const question = message.request.question
+      out({ type: 'system', subtype: 'control_request_progress', request_id: message.request_id, status: 'started' })
+      const answer = () => {
+        asides.delete(message.request_id)
+        out({
+          type: 'control_response',
+          response: question.includes('refuse')
+            ? { subtype: 'error', request_id: message.request_id, error: 'no thanks' }
+            : {
+                subtype: 'success',
+                request_id: message.request_id,
+                response: { response: `aside: ${question} (${message.request.history.length} before)`, synthetic: question.includes('synthetic') },
+              },
+        })
+      }
+      // A slow one waits to be cancelled.
+      if (question.includes('slow')) asides.set(message.request_id, answer)
+      else answer()
     } else if (subtype === 'set_model') {
       const ok = message.request.model !== 'refused-model'
       out({
@@ -86,6 +106,12 @@ lines.on('line', (line) => {
       })
     }
     // Anything else (interrupt, set_permission_mode...) goes unanswered, as a silent CLI would.
+    return
+  }
+  if (message.type === 'control_cancel_request') {
+    if (asides.delete(message.request_id)) {
+      out({ type: 'control_response', response: { subtype: 'error', request_id: message.request_id, error: 'Side question cancelled' } })
+    }
     return
   }
   if (message.type === 'control_response') {
@@ -126,6 +152,10 @@ lines.on('line', (line) => {
   if (text.includes('unknown control')) {
     waiting = undefined
     out({ type: 'control_request', request_id: 'odd-1', request: { subtype: 'something_new' } })
+    return
+  }
+  if (text.includes('slow turn')) {
+    setTimeout(() => finish(`slow: ${text}`), 300)
     return
   }
   // Split one event over two writes, as a pipe may.
