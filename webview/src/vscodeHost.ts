@@ -1,5 +1,5 @@
 /**
- * Lookout: the VSCode side of the bridge.
+ * CC Panel: the VSCode side of the bridge.
  *
  * The original panel talks to its JetBrains shell through window.__accSend (page -> shell) and
  * window.__accReceive (shell -> page), and waits for an 'acc:ready' event once both are in place.

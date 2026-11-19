@@ -63,24 +63,18 @@ const LEAVE_MS = 500
 
 /** Stroke by stroke, the way the letter is written by hand: the tick, its crossbar, then the two arcs. */
 const LETTERS = [
-  { d: 'M1.8 9.6 5.2 2.0 8.6 9.6', at: 0.1, seconds: 0.6 },
-  { d: 'M3.1 7.0H7.3', at: 0.55, seconds: 0.3 },
-  { d: 'M13.0 7.8A3.4 3.4 0 1 0 13.0 12.6', at: 0.7, seconds: 0.5 },
-  { d: 'M17.2 12.0A3.4 3.4 0 1 0 17.2 16.8', at: 0.9, seconds: 0.5 },
+  // CC Panel: a speech bubble with "CC" inside, drawn in the order one would write it.
+  { d: 'M4 3H16A2 2 0 0 1 18 5V12A2 2 0 0 1 16 14H8L4.5 17V14H4A2 2 0 0 1 2 12V5A2 2 0 0 1 4 3Z', at: 0.1, seconds: 0.9 },
+  { d: 'M9.4 6.7A2.6 2.6 0 1 0 9.4 10.3', at: 0.85, seconds: 0.45 },
+  { d: 'M14.9 6.7A2.6 2.6 0 1 0 14.9 10.3', at: 1.1, seconds: 0.45 },
 ]
 
 /**
  * The two fans, up-right and down-left. Each ray is written from the letters outwards, so drawing it
  * along its own length is what makes the fan burst rather than fill in.
  */
-const RAYS = [
-  'M11.71 5.30 12.53 3.05',
-  'M13.68 6.32 15.80 4.20',
-  'M14.70 8.29 16.95 7.47',
-  'M8.29 14.70 7.47 16.95',
-  'M6.32 13.68 4.20 15.80',
-  'M5.30 11.71 3.05 12.53',
-]
+// CC Panel: the original's rays belonged to its own logo; the bubble has none.
+const RAYS: string[] = []
 
 /** When the fan bursts - the moment the last arc is written - and how far apart its rays go off. */
 const RAYS_AT = 1.25
@@ -281,7 +275,7 @@ export const Splash = () => {
       </div>
 
       {/* The product's name, the one line on this screen - a name, so the same in every language. */}
-      <p className={w.name}>Amazing Claude Code</p>
+      <p className={w.name}>CC Panel</p>
       <span className={w.loading} />
     </div>
   )

@@ -1,5 +1,5 @@
 {
-  "name": "lookout-webview",
+  "name": "cc-panel-webview",
   "private": true,
   "license": "Elastic-2.0",
   "type": "module",

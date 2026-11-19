@@ -1,14 +1,10 @@
 {
-  "name": "lookout-claude-code",
-  "displayName": "Lookout for Claude Code",
-  "description": "A chat panel for the Claude Code CLI. Independent modified version of Amazing Claude Code GUI by Maksim Zolotoi, not the original.",
+  "name": "cc-panel",
+  "displayName": "CC Panel",
+  "description": "A chat GUI for Claude Code. Independent modified version of Amazing Claude Code GUI by Maksim Zolotoi, not the original.",
   "version": "0.0.1",
   "publisher": "your-publisher-id",
   "license": "SEE LICENSE IN LICENSE",
-  "repository": {
-    "type": "git",
-    "url": "https://gitlab.gpierson.fr/desktop/lookout-claude-code.git"
-  },
   "private": true,
   "engines": {
     "vscode": "^1.95.0"
@@ -23,27 +19,37 @@
     "viewsContainers": {
       "activitybar": [
         {
-          "id": "lookout",
-          "title": "Lookout",
-          "icon": "media/lookout.svg"
+          "id": "ccPanel",
+          "title": "CC Panel",
+          "icon": "media/cc-panel.svg"
         }
       ]
     },
     "views": {
-      "lookout": [
+      "ccPanel": [
         {
           "type": "webview",
-          "id": "lookout.panel",
+          "id": "ccPanel.panel",
           "name": "Claude Code"
         }
       ]
     },
     "commands": [
       {
-        "command": "lookout.showLog",
-        "title": "Lookout: Show Log"
+        "command": "ccPanel.showLog",
+        "title": "CC Panel: Show Log"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "CC Panel",
+      "properties": {
+        "ccPanel.claudePath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the claude executable. Leave empty to use the one on your PATH."
+        }
+      }
+    }
   },
   "scripts": {
     "build:webview": "pnpm --filter ./webview build",

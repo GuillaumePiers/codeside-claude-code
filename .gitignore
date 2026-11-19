@@ -3,3 +3,4 @@ out/
 webview/dist/
 *.vsix
 *.tar.gz
+_a_supprimer/

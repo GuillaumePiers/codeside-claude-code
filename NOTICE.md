@@ -1,6 +1,6 @@
 # Notice
 
-Lookout for Claude Code is an independent modified version of
+CC Panel is an independent modified version of
 **Amazing Claude Code GUI** by Maksim Zolotoi
 (https://github.com/crmapache/amazing-claude-code). It is not the original
 project and is not endorsed by its author.
@@ -12,6 +12,10 @@ whose copyright and license notices are kept unchanged. The interface in
 - `webview/src/vscodeHost.ts` (new): connects the interface to a VSCode webview.
 - `webview/src/bridge.ts`: loads the file above.
 - `webview/index.html`, `webview/package.json`: page title and package name.
+- `webview/src/components/Splash.tsx`: CC Panel name and mark instead of the original logo.
+- `webview/src/components/SideMenu.tsx`: the original author's advertisement card removed.
+- `webview/src/i18n/*.ts`, `webview/src/stats/poster.ts`: product name and share text; the menu
+  footer keeps the credit "based on Amazing Claude Code GUI by Maksim Zolotoi".
 
 The VSCode extension in `src/` is new code replacing the original Kotlin
 JetBrains shell.

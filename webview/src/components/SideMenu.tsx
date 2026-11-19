@@ -1,6 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react'
-import snakeinHero from '../assets/snakein-hero.webp'
-import { AuthorCard } from './AuthorCard'
 import { Microphone } from './Microphone'
 import { useHoverTarget } from '../hooks/useHoverTarget'
 import { useWheelScroll } from '../hooks/useWheelScroll'
@@ -141,16 +139,6 @@ interface SideMenuProps {
   /** The screen itself, built by the caller - the frame knows nothing about what is inside. */
   children: ReactNode
 }
-
-/**
- * Where the author's card leads. The marks say which placement brought the visit: it is the one
- * advertisement in the panel, and whether it is worth the room it takes is a question with an answer.
- */
-const AUTHOR_URL =
-  'https://snakein.com/?utm_source=amazing-claude-code&utm_medium=plugin&utm_campaign=side-menu'
-
-/** The author's other product, named the same in every language. */
-const AUTHOR_PRODUCT = 'Snakein'
 
 /**
  * The screens that live behind "Settings" rather than in the root list.
@@ -509,7 +497,8 @@ export const SideMenu = ({
   onOpenStatistics,
   onBack,
   onClose,
-  onOpenLink,
+  // onOpenLink stays in the props (callers pass it) but nothing here opens links since the ad card went.
+  onOpenLink: _onOpenLink,
   children,
 }: SideMenuProps) => {
   const t = useT()
@@ -720,21 +709,7 @@ export const SideMenu = ({
                 />
               </div>
 
-              {/* An advertisement standing where one can be walked past: at the foot of a menu, under
-                  everything the menu is actually opened for. The card itself is shared with the voice
-                  screen, which carries the other one (see AuthorCard). */}
-              <div className={`${s.rows} ${s.authorRows}`}>
-                <AuthorCard
-                  title={t.menu.author.title}
-                  body={t.menu.author.body}
-                  heart
-                  shot={snakeinHero}
-                  name={AUTHOR_PRODUCT}
-                  tagline={t.menu.author.tagline}
-                  url={AUTHOR_URL}
-                  onOpenLink={onOpenLink}
-                />
-              </div>
+              {/* CC Panel: the original author's advertisement card stood here; removed in this fork. */}
             </div>
 
             <div className={s.footer}>
