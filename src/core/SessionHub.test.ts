@@ -86,7 +86,7 @@ describe('SessionHub', () => {
     expect(answer.message.content[0].text).toBe('echo: hello')
     expect(tabs.at(-1)?.tabs).toEqual([expect.objectContaining({ id: 't1', conversationId: 'fake-session-1' })])
     // Usage is asked for after every turn.
-    expect(await waitFor(() => find('usage'))).toEqual({
+    expect(await waitFor(() => find('usage', (m) => m.account === ''))).toEqual({
       type: 'usage',
       account: '',
       session: { percent: 42, resets: '2026-11-20T00:00:00Z' },
@@ -229,6 +229,24 @@ describe('SessionHub', () => {
     hub!.handle({ type: 'marketplaceList' })
     await waitFor(() => (find('plugins') && find('marketplaces') ? true : undefined))
     expect((find('plugins') as { installed: unknown[] }).installed).toHaveLength(2)
+  })
+
+  it('answers the statistics tab and keeps the book in its file', async () => {
+    const statsFile = path.join(home, 'stats', 'statistics.json')
+    make({ statsFile, ideName: 'Test IDE' }).handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: '/compact' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    hub!.handle({ type: 'stat', kind: 'thanks', way: 'github' })
+    hub!.handle({ type: 'statistics' })
+    const stats = find('statistics') as Message & { days: Message[]; achievements: Message[] }
+    expect(stats).toMatchObject({ ide: 'Test IDE', project: { name: path.basename(project) } })
+    expect(stats.days).toEqual([expect.objectContaining({ prompts: 1, turns: 1, sessions: 1 })])
+    expect(stats.achievements.find((a) => a.id === 'slash')).toMatchObject({ tier: 1 })
+    expect(stats.achievements.find((a) => a.id === 'thanks')).toMatchObject({ tier: 1 })
+
+    hub!.dispose()
+    hub = undefined
+    const book = JSON.parse(fs.readFileSync(statsFile, 'utf8')) as { projects: Record<string, { days: Record<string, { turns: number }> }> }
+    expect(Object.values(Object.values(book.projects)[0].days)[0].turns).toBe(1)
   })
 
   it('logs what it does not handle yet', () => {

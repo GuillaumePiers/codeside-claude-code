@@ -3,9 +3,12 @@ import { parseUsage } from './Usage'
 import { AlertThrottle, SOUND_FILES } from './Sounds'
 import * as path from 'node:path'
 import { ClaudeProcess } from './ClaudeProcess'
-import { conversationFiles, listConversations, readPage, transcriptFile } from './History'
+import { claudeHome, conversationFiles, listConversations, readPage, transcriptFile } from './History'
 import { scanCommands } from './Commands'
 import { Plugins } from './Plugins'
+import { StatsCollector } from './stats/StatsCollector'
+import { StatsLedger } from './stats/StatsLedger'
+import { TranscriptTokens, millions } from './stats/TranscriptTokens'
 import { type EditorSnapshot, descriptor, reminder } from './EditorContext'
 import { Settings, type SettingsStore } from './Settings'
 import {
@@ -37,6 +40,10 @@ export interface HubOptions {
   log: (line: string) => void
   /** Where settings are kept between restarts; in memory only when absent. */
   store?: SettingsStore
+  /** Where the statistics are kept for the whole machine (a JSON file); in memory only when absent. */
+  statsFile?: string
+  /** The editor's name, shown under a shared picture of the statistics. */
+  ideName?: string
   /**
    * Where this project's open tabs and drafts are kept between restarts (VSCode's workspaceState), so
    * they come back when the project is opened again.
@@ -103,11 +110,29 @@ export class SessionHub {
   private executable: string
   private drafts: Record<string, unknown> = {}
   private readonly plugins: Plugins
+  private readonly ledger: StatsLedger
+  private readonly tokens: TranscriptTokens
+  private readonly stats: StatsCollector
 
   constructor(private readonly options: HubOptions) {
     this.settings = new Settings(options.store)
     this.executable = options.executable
-    this.plugins = new Plugins({ executable: () => this.executable, cwd: options.cwd, post: options.post, log: options.log })
+    this.ledger = new StatsLedger(options.statsFile, options.log)
+    this.tokens = new TranscriptTokens(this.ledger, () => path.join(claudeHome(), 'projects'))
+    this.stats = new StatsCollector({
+      ledger: this.ledger,
+      tokens: this.tokens,
+      cwd: options.cwd,
+      ide: options.ideName ?? 'VS Code',
+      transcriptFile: (id) => transcriptFile(options.cwd, id),
+    })
+    this.plugins = new Plugins({
+      executable: () => this.executable,
+      cwd: options.cwd,
+      post: options.post,
+      log: options.log,
+      onInstalled: (enabled) => this.stats.notePlugins(enabled),
+    })
     this.restoreTabs()
   }
 
@@ -320,9 +345,14 @@ export class SessionHub {
       case 'clipboardWrite':
         this.options.editor?.clipboardWrite(str(message.text))
         return
-      // Pointer shape and usage counters only matter to the JetBrains browser; nothing to do here.
+      // The pointer's shape only matters to the JetBrains browser; nothing to do here.
       case 'cursor':
+        return
       case 'stat':
+        this.stats.noteClientEvent(message)
+        return
+      case 'statistics':
+        this.options.post(this.stats.payload())
         return
       case 'sound':
         this.playSound(message)
@@ -378,6 +408,8 @@ export class SessionHub {
   dispose(): void {
     for (const tab of this.tabs.values()) tab.process?.kill()
     this.tabs.clear()
+    this.stats.dispose()
+    this.ledger.dispose()
   }
 
   // --- The page asks ------------------------------------------------------------
@@ -466,6 +498,7 @@ export class SessionHub {
       ...(seen ? { editor: descriptor(seen) } : {}),
     })
     this.options.post({ type: 'promptReceived', sessionId, id })
+    this.stats.notePrompt(sessionId, text, images.length)
     this.setStatus(tab, 'running')
 
     // Unsaved files are written first, so the agent reads what is on screen (see editor-sync in the original).
@@ -521,6 +554,7 @@ export class SessionHub {
   private close(sessionId: string): void {
     this.tabs.get(sessionId)?.process?.kill()
     this.tabs.delete(sessionId)
+    this.stats.noteSessionClosed(sessionId)
     delete this.drafts[sessionId]
     this.options.post(this.sessionsMessage())
   }
@@ -577,9 +611,11 @@ export class SessionHub {
 
     // Every event goes to the page untouched: it decides on its own what to draw (see feed/build.ts).
     this.options.post({ type: 'agent', sessionId: tab.id, event })
+    if (event.type !== 'stream_event') this.stats.noteEvent(tab.id, event)
 
     if (event.type === 'result') {
       this.setStatus(tab, 'idle')
+      void this.refreshTodayTokens()
       // After every turn: the subscription windows and the context window size, and the branch.
       void this.refreshUsage(tab)
       void this.sendProject()
@@ -596,6 +632,15 @@ export class SessionHub {
     if (!answer) return
     // account '' is the CLI's ordinary sign-in: the panel files subscription windows by account.
     this.options.post({ type: 'usage', account: '', ...parseUsage(answer) })
+  }
+
+  /** Today's tokens across every project, read out of the transcripts: the "tok" figure by the input field. */
+  private async refreshTodayTokens(): Promise<void> {
+    try {
+      this.options.post({ type: 'usage', todayTokens: millions(await this.tokens.refresh()) })
+    } catch (error) {
+      this.options.log(`the tokens could not be read: ${String(error)}`)
+    }
   }
 
   /** The Git branch for the line under the input field. */
@@ -705,6 +750,7 @@ export class SessionHub {
       this.options.post({ type: 'error', sessionId, message: 'This conversation is no longer on disk.' })
       return
     }
+    this.stats.noteResumed(sessionId, conversationId)
     const page = readPage(file)
     // The conversation goes on with the model it was had with, not the panel's default: its messages
     // were sized for that model's context window.
@@ -789,6 +835,7 @@ export class SessionHub {
         ? deny('')
         : allow(request.input, decision === 'always' ? rememberRules(request) : [])
     tab.process?.respond(request.requestId, response)
+    this.stats.notePermission(request.toolName, decision)
     this.options.post({ type: 'permissionResolved', sessionId: tab.id, id, decision })
   }
 
@@ -808,6 +855,7 @@ export class SessionHub {
     } else {
       tab.process?.respond(request.requestId, deny(message.trim() || KEEP_PLANNING))
     }
+    this.stats.notePlan(decision)
     this.options.post({ type: 'planResolved', sessionId: tab.id, id: itemId, decision })
   }
 
@@ -881,6 +929,7 @@ export class SessionHub {
   private setStatus(tab: Tab, status: Tab['status']): void {
     if (tab.status === status) return
     tab.status = status
+    this.stats.noteStatus(tab.id, status === 'running')
     this.options.post({ type: 'status', sessionId: tab.id, state: status })
   }
 

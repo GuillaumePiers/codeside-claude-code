@@ -12,6 +12,8 @@ export interface PluginsOptions {
   cwd: string
   post: (message: unknown) => void
   log: (line: string) => void
+  /** How many plugins are enabled, each time the list is read - for the statistics. */
+  onInstalled?: (enabled: number) => void
 }
 
 interface RunResult {
@@ -86,6 +88,7 @@ export class Plugins {
           installCount: counts.get(id) ?? 0,
         }
       })
+      this.options.onInstalled?.(installed.filter((plugin) => plugin.enabled).length)
       this.options.post({ type: 'plugins', installed, available })
     } catch {
       this.options.post({ type: 'pluginActionResult', ok: false, message: this.failure(result) })

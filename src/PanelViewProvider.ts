@@ -64,6 +64,9 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
       version: String((this.context.extension.packageJSON as { version?: string }).version ?? ''),
       post: (message) => void view.webview.postMessage(message),
       log: (line) => this.log.appendLine(line),
+      // The statistics are about the person, across projects and windows: one file for the machine.
+      statsFile: vscode.Uri.joinPath(this.context.globalStorageUri, 'statistics.json').fsPath,
+      ideName: vscode.env.appName,
       // Settings follow the person across projects, as they did in the JetBrains plugin.
       store: {
         get: () => this.context.globalState.get(SETTINGS_KEY) ?? this.context.globalState.get(OLD_SETTINGS_KEY),
