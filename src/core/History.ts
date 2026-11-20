@@ -1,6 +1,7 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { aliveLines } from './Rewind'
 
 /**
  * Past conversations, read from the CLI's own transcripts. Ported (simplified) from ClaudeHistory.kt.
@@ -78,7 +79,8 @@ const scan = (file: string): { title: string; messages: number; aiTitle?: string
   let messages = 0
   let aiTitle: string | undefined
   let customTitle: string | undefined
-  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+  // What a rewind cut is no longer part of the conversation: neither its title nor a message to count.
+  for (const line of aliveLines(fs.readFileSync(file, 'utf8').split('\n'))) {
     if (!line.startsWith('{')) continue
     if (line.includes('"type":"ai-title"')) {
       const match = /"aiTitle"\s*:\s*"([^"]+)"/.exec(line)
@@ -186,7 +188,8 @@ export const readPage = (file: string, before?: string, pageSize = 200): Page =>
   // carries a context-window label such as [1m] (see modelIdentity in ClaudeHistory.kt).
   let signature = ''
   let identity = ''
-  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+  // The turns a rewind dropped stay in the file; replayed, they would come back on screen.
+  for (const line of aliveLines(fs.readFileSync(file, 'utf8').split('\n'))) {
     if (line.includes('"type":"assistant"')) {
       const model = /"model":"([^"]+)"/.exec(line)?.[1]
       if (model && !model.startsWith('<')) signature = model

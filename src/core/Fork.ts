@@ -1,4 +1,5 @@
 import * as fs from 'node:fs'
+import { aliveLines } from './Rewind'
 
 /**
  * Where a fork comes from: the conversation it branches off and the line of that conversation's
@@ -36,7 +37,8 @@ const parentOf = (line: string): string | undefined => line.match(/^\{"parentUui
 
 const linesOf = (file: string): string[] => {
   try {
-    return fs.readFileSync(file, 'utf8').split('\n')
+    // A fork carries the conversation as it stands: not the turns a rewind dropped.
+    return aliveLines(fs.readFileSync(file, 'utf8').split('\n'))
   } catch {
     return []
   }

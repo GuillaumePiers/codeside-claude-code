@@ -32,6 +32,9 @@ const install = (): void => {
   const vscode = window.acquireVsCodeApi()
 
   window.__accSend = (payload: string) => vscode.postMessage(payload)
+  // VSCode's webview sits in a real window, so the browser's own clipboard reaches the system one,
+  // images included: the bridge built for JetBrains' windowless browser would only lose those.
+  window.__accNativeClipboard = true
 
   window.addEventListener('message', (event: MessageEvent) => {
     // Not a panel message: the extension asking for one of the alert sounds (public/sounds).

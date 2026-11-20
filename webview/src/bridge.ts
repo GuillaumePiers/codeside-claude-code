@@ -9,6 +9,11 @@ declare global {
      * from the harness.
      */
     __accReceive?: (batch: ShellMessage[] | ShellMessage) => void
+    /**
+     * Set by a host whose page has a working system clipboard of its own (VSCode's webview, see
+     * vscodeHost.ts): the Linux clipboard bridge in clipboard.ts is then left off.
+     */
+    __accNativeClipboard?: boolean
   }
 }
 

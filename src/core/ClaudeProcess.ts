@@ -30,6 +30,8 @@ export interface ClaudeProcessOptions {
    * hooks, MCP servers or skills to bring up, and nothing it could ask a person about.
    */
   ping?: boolean
+  /** Added to the environment the CLI inherits. */
+  env?: Record<string, string>
   onEvent: (event: Record<string, unknown>) => void
   onStderr: (text: string) => void
   onExit: (code: number) => void
@@ -81,7 +83,7 @@ export class ClaudeProcess {
 
     this.child = spawn(options.executable, args, {
       cwd: options.cwd,
-      env: process.env,
+      env: options.env ? { ...process.env, ...options.env } : process.env,
       // On Windows `claude` is a .cmd shim, which only a shell can start.
       shell: process.platform === 'win32',
     })

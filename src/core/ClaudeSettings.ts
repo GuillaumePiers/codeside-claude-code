@@ -1,4 +1,5 @@
 import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import { claudeHome } from './History'
 
@@ -108,6 +109,22 @@ export const defaultMode = (cwd: string, sources: string = ALL_SOURCES): string 
     return mode
   }
   return 'manual'
+}
+
+/**
+ * Whether Claude Code keeps copies of the files its tools change (`/config` "checkpoints",
+ * `fileCheckpointingEnabled`, on unless turned off) - what rewinding the code needs. A setting of the
+ * person's own: read from the policy, the user's settings and the global config, never the repository.
+ */
+export const fileCheckpointing = (cwd: string, sources: string = ALL_SOURCES): boolean => {
+  const global = process.env.CLAUDE_CONFIG_DIR
+    ? path.join(process.env.CLAUDE_CONFIG_DIR, '.claude.json')
+    : path.join(os.homedir(), '.claude.json')
+  const files = [
+    ...settingsSources(cwd, sources).filter((s) => s.layer === 'policy' || s.layer === 'user').map((s) => s.file),
+    global,
+  ]
+  return files.every((file) => readJson(file)?.fileCheckpointingEnabled !== false)
 }
 
 /** Everything in an `env` block that decides whose subscription pays and where requests go. */

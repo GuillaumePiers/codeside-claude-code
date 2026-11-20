@@ -67,6 +67,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
       log: (line) => this.log.appendLine(line),
       // The statistics are about the person, across projects and windows: one file for the machine.
       statsFile: vscode.Uri.joinPath(this.context.globalStorageUri, 'statistics.json').fsPath,
+      picturesDir: vscode.Uri.joinPath(this.context.globalStorageUri, 'pasted').fsPath,
       ideName: vscode.env.appName,
       // Settings follow the person across projects, as they did in the JetBrains plugin.
       store: {
@@ -124,6 +125,8 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
         openFile: (filePath, line, column) => void this.openFile(filePath, line, column),
         openExternal: (url) => void vscode.env.openExternal(vscode.Uri.parse(url)),
         clipboardWrite: (text) => void vscode.env.clipboard.writeText(text),
+        clipboardRead: () => Promise.resolve(vscode.env.clipboard.readText()),
+        notify: (text) => void vscode.window.showInformationMessage(text),
         isAway: () => !view.visible || !vscode.window.state.focused,
         // The extension host cannot play audio, so the page plays the file from its own build folder.
         playSound: (file, volume) => void view.webview.postMessage({ codesideSound: file, volume }),

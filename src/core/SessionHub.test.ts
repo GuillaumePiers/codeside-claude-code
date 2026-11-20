@@ -461,6 +461,140 @@ describe('SessionHub', () => {
     }
   })
 
+  const editorStub = (calls: { opened: string[]; notices: string[] } = { opened: [], notices: [] }) => ({
+    isDark: () => true, language: () => 'en', monoFamily: () => '', snapshot: () => undefined,
+    runInTerminal: () => Promise.resolve(), setExecutablePath: () => Promise.resolve(), trash: () => Promise.resolve(),
+    saveAll: () => Promise.resolve(), openFile: (file: string) => calls.opened.push(file), openExternal: () => {},
+    clipboardWrite: () => {}, isAway: () => false, playSound: () => {},
+    clipboardRead: () => Promise.resolve('copied text'),
+    notify: (text: string) => calls.notices.push(text),
+  })
+
+  it('previews and rewinds a conversation, code and queue included', async () => {
+    const saved = process.env.CLAUDE_CONFIG_DIR
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'first' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    const first = find('promptEcho', (m) => m.id === 'p1')!.uuid as string
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: 'very slow turn' })
+    hub!.handle({ type: 'queuePrompt', sessionId: 't1', id: 'q1', text: 'about the slow turn' })
+    expect(saved).toBe(process.env.CLAUDE_CONFIG_DIR)
+
+    hub!.handle({ type: 'rewindPreview', sessionId: 't1', uuid: first })
+    expect(await waitFor(() => find('rewindPreview'))).toEqual({
+      type: 'rewindPreview', sessionId: 't1', uuid: first,
+      code: { state: 'ready', files: ['src/a.ts', '/elsewhere/b.ts'], count: 2, insertions: 3, deletions: 1 },
+    })
+
+    hub!.handle({ type: 'rewind', sessionId: 't1', uuid: first, conversation: true, files: true })
+    expect(await waitFor(() => find('rewindOutcome'))).toEqual({
+      type: 'rewindOutcome', sessionId: 't1', uuid: first, ok: true, conversation: true, prefill: 'first', files: 'restored',
+    })
+    expect(find('rewound')).toEqual({ type: 'rewound', sessionId: 't1', uuid: first })
+    // The queued message was about the dropped turn: it went with it, and the stopped turn is over.
+    expect(all('queue').at(-1)).toEqual({ type: 'queue', sessionId: 't1', items: [] })
+    expect(all('status').at(-1)).toMatchObject({ state: 'idle' })
+    expect(replies()).not.toContain('echo: about the slow turn')
+  })
+
+  it('says why a rewind did not happen', async () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'first' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    hub!.handle({ type: 'rewind', sessionId: 't1', uuid: '99999999-9999-4999-8999-999999999999', conversation: true, files: false })
+    expect(await waitFor(() => find('rewindOutcome'))).toMatchObject({ ok: false, reason: 'gone', detail: 'no such message' })
+    hub!.handle({ type: 'rewind', sessionId: 't1', uuid: 'not-a-uuid', conversation: true, files: false })
+    expect(all('rewindOutcome')).toHaveLength(1)
+  })
+
+  it('reports the code part off when checkpoints are turned off', async () => {
+    fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ fileCheckpointingEnabled: false }))
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'first' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    const first = find('promptEcho')!.uuid as string
+    hub!.handle({ type: 'rewindPreview', sessionId: 't1', uuid: first })
+    expect(find('rewindPreview')).toMatchObject({ code: { state: 'off' } })
+    hub!.handle({ type: 'rewind', sessionId: 't1', uuid: first, conversation: true, files: true })
+    expect(await waitFor(() => find('rewindOutcome'))).toMatchObject({ ok: false, reason: 'code', detail: 'off' })
+  })
+
+  it('puts a turn\'s changes back in a file, and brings them back', async () => {
+    const file = path.join(project, 'f.txt')
+    fs.writeFileSync(file, 'a\nB\nc\n')
+    const files = [{ path: 'f.txt', edits: [{ kind: 'patch', hunks: [{ oldStart: 1, newStart: 1, lines: [' a', '-b', '+B', ' c'] }] }] }]
+    make({ editor: editorStub() }).handle({ type: 'revertChanges', sessionId: 't1', id: 'list-1', files })
+    expect(await waitFor(() => find('changesReverted'))).toEqual({ type: 'changesReverted', sessionId: 't1', id: 'list-1', files: [{ path: 'f.txt', outcome: 'reverted' }] })
+    expect(fs.readFileSync(file, 'utf8')).toBe('a\nb\nc\n')
+    hub!.handle({ type: 'revertChanges', sessionId: 't1', id: 'list-1', files, restore: true })
+    await waitFor(() => (all('changesReverted').length === 2 ? true : undefined))
+    expect(all('changesReverted')[1]).toMatchObject({ restore: true, files: [{ outcome: 'restored' }] })
+    expect(fs.readFileSync(file, 'utf8')).toBe('a\nB\nc\n')
+  })
+
+  it('reorders groups and the tabs inside a group', () => {
+    make()
+    for (const id of ['a', 'b', 'c']) hub!.handle({ type: 'newSession', sessionId: id, kind: 'main', title: id })
+    hub!.handle({ type: 'newSession', sessionId: 'a1', kind: 'branch', title: 'a1', parentId: 'a' })
+    hub!.handle({ type: 'newSession', sessionId: 'a2', kind: 'branch', title: 'a2', parentId: 'a' })
+    const order = (): string[] => (all('sessions').at(-1) as { sessions: { id: string }[] }).sessions.map((t) => t.id)
+    hub!.handle({ type: 'reorderGroups', groupId: 'a', beforeGroupId: 'c' })
+    expect(order()).toEqual(['b', 'a', 'a1', 'a2', 'c'])
+    hub!.handle({ type: 'reorderGroups', groupId: 'b' })
+    expect(order()).toEqual(['a', 'a1', 'a2', 'c', 'b'])
+    hub!.handle({ type: 'reorderTabs', sessionId: 'a2', beforeSessionId: 'a1' })
+    expect(order()).toEqual(['a', 'a2', 'a1', 'c', 'b'])
+    hub!.handle({ type: 'reorderTabs', sessionId: 'a2' })
+    expect(order()).toEqual(['a', 'a1', 'a2', 'c', 'b'])
+  })
+
+  it('keeps a closed conversation to open again, draft and all', async () => {
+    let saved: SavedTabs | undefined
+    make({ tabStore: { get: () => saved, set: (value) => (saved = value) } }).handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    hub!.handle({ type: 'renameSession', sessionId: 't1', title: 'Hello' })
+    hub!.handle({ type: 'saveDraft', sessionId: 't1', draft: { tokens: [{ value: 'half' }] } })
+    hub!.handle({ type: 'newSession', sessionId: 'empty', kind: 'main', title: '' })
+    hub!.handle({ type: 'closeSession', sessionId: 'empty' })
+    hub!.handle({ type: 'closeSession', sessionId: 't1' })
+    expect(all('closedTabs').at(-1)).toEqual({
+      type: 'closedTabs',
+      tabs: [{ key: 'chat:fake-session-1', title: 'Hello', closedAt: expect.any(Number) as number, kind: 'chat', conversationId: 'fake-session-1' }],
+    })
+    expect(saved?.closed).toHaveLength(1)
+
+    hub!.handle({ type: 'panelTabClosed', id: 'stats', title: 'Statistics', place: { at: 1, among: [] } })
+    hub!.handle({ type: 'reopenTab', open: [] })
+    expect(find('tabReopened')).toEqual({ type: 'tabReopened', panel: 'stats', place: { at: 1, among: [] } })
+    hub!.handle({ type: 'reopenTab', open: [] })
+    expect(all('tabReopened').at(-1)).toEqual({ type: 'tabReopened', sessionId: 't1' })
+    expect(all('sessions').at(-1)).toMatchObject({ sessions: [{ id: 't1', title: 'Hello' }] })
+    expect(all('drafts').at(-1)).toEqual({ type: 'drafts', drafts: { t1: { tokens: [{ value: 'half' }] } } })
+    expect(find('conversation', (m) => m.sessionId === 't1' && m.conversationId === 'fake-session-1')).toBeDefined()
+    expect(all('closedTabs').at(-1)).toEqual({ type: 'closedTabs', tabs: [] })
+  })
+
+  it('reads the clipboard, keeps pasted files, previews and opens pictures', async () => {
+    const calls = { opened: [] as string[], notices: [] as string[] }
+    const picturesDir = path.join(home, 'pasted')
+    make({ editor: editorStub(calls), picturesDir }).handle({ type: 'clipboardRead', id: 'c1' })
+    expect(await waitFor(() => find('clipboard'))).toEqual({ type: 'clipboard', id: 'c1', text: 'copied text', html: '', image: '' })
+
+    hub!.handle({ type: 'savePastedFile', id: 'p1', name: 'shot.png', mediaType: 'image/png', data: 'iVBORw0KGgo=' })
+    expect(find('pastedFile')).toEqual({ type: 'pastedFile', id: 'p1', path: path.join(picturesDir, 'shot.png') })
+
+    hub!.handle({ type: 'previewImage', id: 'v1', place: { kind: 'file', path: path.join(picturesDir, 'shot.png') } })
+    expect(find('imagePreview')).toEqual({ type: 'imagePreview', id: 'v1', data: 'data:image/png;base64,iVBORw0KGgo=' })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'x', text: 'slow turn' })
+    hub!.handle({ type: 'queuePrompt', sessionId: 't1', id: 'q1', text: 'look', images: [{ mediaType: 'image/gif', data: 'R0lG' }] })
+    hub!.handle({ type: 'previewImage', id: 'v2', place: { kind: 'queued', sessionId: 't1', id: 'q1', image: 0 } })
+    expect(find('imagePreview', (m) => m.id === 'v2')).toMatchObject({ data: 'data:image/gif;base64,R0lG' })
+    hub!.handle({ type: 'previewImage', id: 'v3', place: { kind: 'file', path: 'missing.png' } })
+    expect(find('imagePreview', (m) => m.id === 'v3')).toMatchObject({ data: '' })
+
+    hub!.handle({ type: 'openPicture', id: 'o1', place: { kind: 'bytes', data: 'data:image/png;base64,iVBORw0KGgo=' } })
+    expect(calls.opened[0]).toMatch(/pasted\/picture-[0-9a-f]{16}\.png$/)
+    hub!.handle({ type: 'openPicture', id: 'o2', place: { kind: 'said', sessionId: 't1', uuid: 'nope', image: 0 } })
+    expect(find('pictureUnopened')).toEqual({ type: 'pictureUnopened', id: 'o2' })
+  })
+
   it('logs what it does not handle yet', () => {
     make().handle({ type: 'somethingNew', x: 1 })
     expect(logged).toEqual(['not handled yet: {"type":"somethingNew","x":1}'])

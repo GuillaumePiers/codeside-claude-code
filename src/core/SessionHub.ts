@@ -2,6 +2,8 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { parseUsage } from './Usage'
 import { AlertThrottle, SOUND_FILES } from './Sounds'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import { ClaudeProcess } from './ClaudeProcess'
 import { claudeHome, conversationFiles, listConversations, readPage, transcriptFile } from './History'
@@ -15,10 +17,15 @@ import {
   SETTING_SOURCES_FLAG,
   bypassAllowedBySettings,
   defaultMode,
+  fileCheckpointing,
   normalizeSources,
   repositoryOverrides,
 } from './ClaudeSettings'
 import { listProjectFiles } from './Files'
+import { applyToFile, requestsOf } from './ChangeRevert'
+import { type ClosedChat, ClosedTabs, chatKey, panelKey } from './ClosedTabs'
+import { Pictures, dataUrlOfFile, pictureInTranscript, saveDownload } from './Pictures'
+import { type Code, codeOf, codeOfError, detailOf, forPreview, isUuid, refusalOf, refusalOfError, waitsOnUnread } from './Rewind'
 import { StatsCollector } from './stats/StatsCollector'
 import { StatsLedger } from './stats/StatsLedger'
 import { TranscriptTokens, millions } from './stats/TranscriptTokens'
@@ -61,6 +68,8 @@ export interface HubOptions {
   projectStore?: { get(): ProjectSettings | undefined; set(value: ProjectSettings): void }
   /** Where the statistics are kept for the whole machine (a JSON file); in memory only when absent. */
   statsFile?: string
+  /** Where pasted files and pictures opened from a chip are kept; the system's temp folder when absent. */
+  picturesDir?: string
   /** The editor's name, shown under a shared picture of the statistics. */
   ideName?: string
   /**
@@ -86,6 +95,10 @@ export interface HubOptions {
     trash: (paths: string[]) => Promise<void>
     /** Writes unsaved files to disk, so the agent reads what is on screen. */
     saveAll: () => Promise<void>
+    /** The system clipboard's text. */
+    clipboardRead?: () => Promise<string>
+    /** A short notice in the editor's own corner. */
+    notify?: (text: string) => void
     openFile: (filePath: string, line?: number, column?: number) => void
     openExternal: (url: string) => void
     clipboardWrite: (text: string) => void
@@ -128,7 +141,14 @@ export interface SavedTabs {
   tabs: TabState[]
   activeTab: string
   drafts: Record<string, unknown>
+  /** The tabs that can be opened again (see ClosedTabs.ts). */
+  closed?: ClosedChat[]
 }
+
+/** A rewind refused by the CLI with a message still unread in the turn is tried again after the turn is stopped. */
+const CUT_ATTEMPTS = 3
+const CUT_RETRY_MS = 500
+const REWIND_TIMEOUT_MS = 30_000
 
 interface Tab extends TabState {
   process?: ClaudeProcess
@@ -140,6 +160,20 @@ const SIDE_QUESTION_TIMEOUT_MS = 660_000
 /** The earlier exchanges of a `/btw` thread passed on, and how long each may be. */
 const SIDE_HISTORY_KEPT = 10
 const SIDE_TEXT_LIMIT = 20_000
+
+/** What a tab keeps between restarts, out of the live tab. */
+const stateOf = ({ id, title, conversationId, model, effort, mode, parentId, groupId, depth, quote, fork, fast }: Tab): TabState => ({
+  id,
+  title,
+  conversationId,
+  model,
+  effort,
+  mode,
+  ...(fast ? { fast } : {}),
+  ...(parentId ? { parentId, groupId, depth, quote, fork } : {}),
+})
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** The seam put back where a born fork's own part begins: after the line it was cut at. */
 const withSeam = (events: Record<string, unknown>[], fork: ForkOrigin): Record<string, unknown>[] => {
@@ -173,6 +207,10 @@ export class SessionHub {
   /** Asked once; a miss lets the next sign-in check ask again. */
   private modelsAsked = false
   private filesSentAt = 0
+  private readonly closed = new ClosedTabs()
+  /** Tabs whose conversation is being cut: what is queued waits for the answer. */
+  private readonly rewinding = new Set<string>()
+  private readonly pictures: Pictures
 
   constructor(private readonly options: HubOptions) {
     this.settings = new Settings(options.store)
@@ -193,6 +231,7 @@ export class SessionHub {
       log: options.log,
       onInstalled: (enabled) => this.stats.notePlugins(enabled),
     })
+    this.pictures = new Pictures(options.picturesDir ?? path.join(os.tmpdir(), 'codeside-pasted'))
     this.restoreTabs()
   }
 
@@ -201,9 +240,10 @@ export class SessionHub {
    * each conversation starts its CLI again on its next message, with --resume.
    */
   private restoreTabs(): void {
-    if (this.settings.value.restoreTabs === false) return
     const saved = this.options.tabStore?.get()
     if (!saved) return
+    this.closed.load(saved.closed ?? [])
+    if (this.settings.value.restoreTabs === false) return
     for (const tab of saved.tabs) {
       this.tabs.set(tab.id, { ...tab, status: 'idle' })
     }
@@ -214,18 +254,10 @@ export class SessionHub {
   /** Written on every change, so a crash loses nothing either. */
   private saveTabs(): void {
     this.options.tabStore?.set({
-      tabs: [...this.tabs.values()].map(({ id, title, conversationId, model, effort, mode, parentId, groupId, depth, quote, fork, fast }) => ({
-        id,
-        title,
-        conversationId,
-        model,
-        effort,
-        mode,
-        ...(fast ? { fast } : {}),
-        ...(parentId ? { parentId, groupId, depth, quote, fork } : {}),
-      })),
+      tabs: [...this.tabs.values()].map(stateOf),
       activeTab: this.activeTab,
       drafts: this.drafts,
+      closed: this.closed.chats(),
     })
   }
 
@@ -444,6 +476,47 @@ export class SessionHub {
       case 'openExternal':
         this.options.editor?.openExternal(str(message.url))
         return
+      case 'rewindPreview':
+        void this.previewRewind(sessionId, str(message.uuid))
+        return
+      case 'rewind':
+        void this.rewind(sessionId, str(message.uuid), str(message.lastSeen), message.conversation === true, message.files === true)
+        return
+      case 'revertChanges':
+        void this.revertChanges(sessionId, str(message.id), message.files, message.restore === true)
+        return
+      case 'reorderGroups':
+        this.reorderGroups(str(message.groupId), str(message.beforeGroupId) || undefined)
+        return
+      case 'reorderTabs':
+        this.reorderTabs(sessionId, str(message.beforeSessionId) || undefined)
+        return
+      case 'reopenTab':
+        this.reopenTab(Array.isArray(message.open) ? message.open.map(String) : [], str(message.key) || undefined)
+        return
+      case 'panelTabClosed':
+        if (str(message.id)) {
+          this.closed.push({ kind: 'panel', key: panelKey(str(message.id)), id: str(message.id), title: str(message.title).slice(0, 200), place: message.place, closedAt: Date.now() })
+          this.options.post(this.closed.message())
+        }
+        return
+      case 'clipboardRead':
+        void this.clipboardRead(str(message.id))
+        return
+      case 'savePastedFile': {
+        const file = this.pictures.savePasted(str(message.name), str(message.mediaType), str(message.data))
+        if (file) this.options.post({ type: 'pastedFile', id: str(message.id), path: file })
+        return
+      }
+      case 'previewImage':
+        this.previewImage(str(message.id), message.place)
+        return
+      case 'openPicture':
+        this.openPicture(str(message.id), message.place)
+        return
+      case 'saveImage':
+        this.saveImage(str(message.name), str(message.data))
+        return
       case 'clipboardWrite':
         this.options.editor?.clipboardWrite(str(message.text))
         return
@@ -537,6 +610,7 @@ export class SessionHub {
       this.sessionsMessage(),
       { type: 'activeTab', sessionId: this.activeTab },
       { type: 'drafts', drafts: this.drafts },
+      this.closed.message(),
       ...[...this.tabs.values()].map((tab) => ({ type: 'sessionTitle', sessionId: tab.id, title: tab.title })),
     ])
     this.replayTabs()
@@ -751,6 +825,8 @@ export class SessionHub {
     this.saveTabs()
     this.replayFork(tab)
     if (missed) this.options.post({ type: 'error', sessionId, message: FORK_WHOLE })
+    // "In a new tab" with the code too: the parent's files go back to before the message.
+    if (message.code === true && isUuid(message.before)) void this.rewind(parentId, message.before, '', false, true, true)
   }
 
   /** What a fork not yet started inherits, played into its feed, and the seam under it. */
@@ -870,11 +946,313 @@ export class SessionHub {
 
   /** The next queued message, when the tab is free to take it. */
   private runQueued(tab: Tab): void {
-    if (tab.status === 'running' || !this.tabs.has(tab.id)) return
+    if (tab.status === 'running' || !this.tabs.has(tab.id) || this.rewinding.has(tab.id)) return
     const next = this.queue.take(tab.id)
     if (!next) return
     this.options.post(this.queue.message(tab.id))
     this.deliver(tab, next)
+  }
+
+  // --- Rewind and putting files back ------------------------------------------------
+
+  private codeAnswer(answer: { response?: Record<string, unknown>; error?: string; ended?: boolean }): Code {
+    return answer.response ? codeOf(answer.response) : codeOfError(answer.error ?? '', answer.ended)
+  }
+
+  /** The rewind dialog opening: what putting the code back to before the message would touch. */
+  private async previewRewind(sessionId: string, uuid: string): Promise<void> {
+    if (!isUuid(uuid)) return
+    const answer = (code: Code): void => this.options.post({ type: 'rewindPreview', sessionId, uuid, code: forPreview(code, this.options.cwd) })
+    if (!fileCheckpointing(this.options.cwd, this.settingSources())) {
+      answer({ state: 'off' })
+      return
+    }
+    const tab = this.tab(sessionId)
+    const process = tab.process ?? this.start(tab)
+    answer(this.codeAnswer(await process.request('rewind_files', { user_message_id: uuid, dry_run: true }, REWIND_TIMEOUT_MS)))
+  }
+
+  /**
+   * Cut the conversation back to before a message, and/or put the code back as it was then. In the
+   * order that lets a refusal touch nothing: the code is checked first (a dry run), the conversation is
+   * cut next, the files are put back last - their copies survive the cut. What was queued at the press
+   * was written about the dropped turns and goes with them; the questions of a stopped turn are withdrawn.
+   * The outcome goes to the page; a fork's code part refused is said in the parent's feed instead.
+   */
+  private async rewind(sessionId: string, uuid: string, lastSeen: string, conversation: boolean, files: boolean, behindFork = false): Promise<void> {
+    const tab = this.tabs.get(sessionId)
+    if (!tab || !isUuid(uuid) || (!conversation && !files)) return
+    const outcome = (fields: Record<string, unknown>): void => this.options.post({ type: 'rewindOutcome', sessionId, uuid, ...fields })
+    const refuse = (reason: string, detail = ''): void => {
+      if (behindFork) this.options.post({ type: 'error', sessionId, message: `FORK_CODE|${reason}|${detail}` })
+      outcome({ ok: false, reason, ...(detail ? { detail } : {}) })
+    }
+    if (files && !fileCheckpointing(this.options.cwd, this.settingSources())) {
+      refuse('code', 'off')
+      return
+    }
+    if (files) await this.options.editor?.saveAll().catch(() => undefined)
+
+    const queuedAtPress = conversation ? this.queue.of(sessionId).map((entry) => entry.id) : []
+    if (conversation) this.rewinding.add(sessionId)
+    let stopped = false
+    try {
+      const process = tab.process ?? this.start(tab)
+      if (files) {
+        const code = this.codeAnswer(await process.request('rewind_files', { user_message_id: uuid, dry_run: true }, REWIND_TIMEOUT_MS))
+        if (code.state !== 'ready') {
+          refuse('code', detailOf(code))
+          return
+        }
+      }
+      if (!conversation && tab.status === 'running') {
+        refuse('busy')
+        return
+      }
+
+      let prefill = ''
+      if (conversation) {
+        for (let attempt = 0; ; attempt++) {
+          const answer = await process.request(
+            'rewind_conversation',
+            { target_message_uuid: uuid, ...(isUuid(lastSeen) ? { last_seen_user_message_uuid: lastSeen } : {}), interrupt_if_running: true },
+            REWIND_TIMEOUT_MS,
+          )
+          if (!answer.response) {
+            refuse(refusalOfError(answer.error ?? '', answer.ended), answer.error ?? '')
+            return
+          }
+          if (answer.response.rewound === true) {
+            prefill = str(answer.response.prefillText)
+            break
+          }
+          // A message written into the running turn sits unread: stopped, the turn hands it over, and the next try cuts it too.
+          if (tab.status === 'running' && attempt < CUT_ATTEMPTS && waitsOnUnread(answer.response)) {
+            process.interrupt()
+            await sleep(CUT_RETRY_MS)
+            continue
+          }
+          refuse(refusalOf(str(answer.response.reason)), str(answer.response.error) || str(answer.response.reason))
+          return
+        }
+        stopped = tab.status === 'running'
+        for (const id of queuedAtPress) this.queue.remove(sessionId, id)
+        if (queuedAtPress.length > 0) this.options.post(this.queue.message(sessionId))
+        this.withdrawAll(tab)
+        this.options.post({ type: 'rewound', sessionId, uuid })
+        void this.refreshContext(tab)
+      }
+
+      let filesOutcome = 'skipped'
+      let detail = ''
+      if (files) {
+        const restored = await process.request('rewind_files', { user_message_id: uuid }, REWIND_TIMEOUT_MS)
+        if (restored.response?.canRewind === true) filesOutcome = 'restored'
+        else {
+          filesOutcome = 'failed'
+          detail = str(restored.response?.error) || restored.error || 'not restored'
+          if (!conversation) {
+            refuse('code', detail)
+            return
+          }
+        }
+      }
+      outcome({ ok: true, conversation, prefill, files: filesOutcome, ...(detail ? { detail } : {}) })
+    } finally {
+      this.rewinding.delete(sessionId)
+      // The cut stopped the turn and no `result` will come for it: it is ended here, after the answer.
+      if (stopped) this.setStatus(tab, 'idle')
+      else this.runQueued(tab)
+    }
+  }
+
+  /** A turn's changes put back in these files - or, with `restore`, made again - and how each went. */
+  private async revertChanges(sessionId: string, id: string, raw: unknown, restore: boolean): Promise<void> {
+    const files = requestsOf(raw)
+    if (!id || files.length === 0) return
+    // What is unsaved in an editor goes to disk first, or the revert and the editor fight over the file.
+    await this.options.editor?.saveAll().catch(() => undefined)
+    this.options.post({
+      type: 'changesReverted',
+      sessionId,
+      id,
+      ...(restore ? { restore: true } : {}),
+      files: files.map((file) => ({ path: file.path, outcome: applyToFile(path.resolve(this.options.cwd, file.path), file.edits, restore) })),
+    })
+  }
+
+  // --- Tabs: order, closing, opening again ---------------------------------------------
+
+  private reorder(order: Tab[]): void {
+    const entries = new Map(order.map((tab) => [tab.id, tab]))
+    this.tabs.clear()
+    for (const [id, tab] of entries) this.tabs.set(id, tab)
+    this.options.post(this.sessionsMessage())
+  }
+
+  /** A whole group (a tab and its forks) dragged before another group, or to the end. */
+  private reorderGroups(groupId: string, beforeGroupId?: string): void {
+    const all = [...this.tabs.values()]
+    const group = (tab: Tab): string => tab.groupId ?? tab.id
+    const moving = all.filter((tab) => group(tab) === groupId)
+    if (moving.length === 0) return
+    const rest = all.filter((tab) => group(tab) !== groupId)
+    const at = beforeGroupId ? rest.findIndex((tab) => group(tab) === beforeGroupId) : -1
+    this.reorder(at < 0 ? [...rest, ...moving] : [...rest.slice(0, at), ...moving, ...rest.slice(at)])
+  }
+
+  /** A fork dragged inside its own group: before another of its tabs, or to the group's end. */
+  private reorderTabs(sessionId: string, beforeSessionId?: string): void {
+    const tab = this.tabs.get(sessionId)
+    if (!tab) return
+    const group = tab.groupId ?? tab.id
+    const rest = [...this.tabs.values()].filter((t) => t !== tab)
+    const before = beforeSessionId ? rest.findIndex((t) => t.id === beforeSessionId && (t.groupId ?? t.id) === group) : -1
+    let at = before
+    if (at < 0) {
+      const last = rest.map((t) => t.groupId ?? t.id).lastIndexOf(group)
+      at = last < 0 ? rest.length : last + 1
+    }
+    this.reorder([...rest.slice(0, at), tab, ...rest.slice(at)])
+  }
+
+  /** A closed tab worth opening again: one with a conversation, a fork origin, a draft or something queued. */
+  private keepClosed(tab: Tab): void {
+    const draft = this.drafts[tab.id]
+    const queue = this.queue.of(tab.id)
+    if (!tab.conversationId && !tab.fork && !draft && queue.length === 0) return
+    const state = stateOf(tab)
+    this.closed.push({
+      kind: 'chat',
+      key: chatKey(state),
+      title: tab.title,
+      closedAt: Date.now(),
+      tab: state,
+      ...(draft ? { draft } : {}),
+      ...(queue.length ? { queue } : {}),
+    })
+    this.options.post(this.closed.message())
+  }
+
+  /**
+   * The tab closed last, or the row named: a conversation's tab comes back on its conversation (or its fork
+   * origin), with its draft and what was queued; one of the panel's own tabs only the page can open.
+   */
+  private reopenTab(open: string[], key?: string): void {
+    const held = (conversationId?: string): boolean => [...this.tabs.values()].some((tab) => conversationId !== undefined && tab.conversationId === conversationId)
+    for (;;) {
+      const entry = this.closed.take(key, (e) => (e.kind === 'panel' ? open.includes(e.id) : held(e.tab.conversationId)))
+      if (!entry) break
+      if (entry.kind === 'panel') {
+        this.options.post({ type: 'tabReopened', panel: entry.id, ...(entry.place ? { place: entry.place } : {}) })
+        break
+      }
+      const kept = entry.tab as unknown as TabState
+      const onDisk = kept.conversationId !== undefined && transcriptFile(this.options.cwd, kept.conversationId) !== undefined
+      if (!onDisk && !kept.fork && !entry.draft && !entry.queue?.length) {
+        if (key) break
+        continue
+      }
+      const id = this.tabs.has(kept.id) ? `session-${Date.now()}` : kept.id
+      const own = id === kept.id
+      const tab: Tab = {
+        ...kept,
+        id,
+        conversationId: onDisk ? kept.conversationId : undefined,
+        ...(own ? {} : { parentId: undefined, groupId: undefined, depth: undefined }),
+        status: 'idle',
+      }
+      this.tabs.set(id, tab)
+      if (entry.draft) this.drafts[id] = entry.draft
+      for (const queued of (entry.queue ?? []) as QueueEntry[]) this.queue.add(id, queued)
+      this.options.post(this.sessionsMessage())
+      if (entry.queue?.length) this.options.post(this.queue.message(id))
+      this.options.post({ type: 'drafts', drafts: this.drafts })
+      if (tab.conversationId) this.resume(id, tab.conversationId, tab.title)
+      else if (tab.fork) this.replayFork(tab)
+      this.options.post({ type: 'tabReopened', sessionId: id })
+      break
+    }
+    this.saveTabs()
+    this.options.post(this.closed.message())
+  }
+
+  // --- The clipboard and pictures -----------------------------------------------------
+
+  /** The system clipboard for the page, which on Linux does not trust its own (see webview/src/clipboard.ts). */
+  private async clipboardRead(id: string): Promise<void> {
+    let text = ''
+    try {
+      text = (await this.options.editor?.clipboardRead?.()) ?? ''
+    } catch (error) {
+      this.options.log(`the clipboard could not be read: ${String(error)}`)
+    }
+    this.options.post({ type: 'clipboard', id, text, html: '', image: '' })
+  }
+
+  /** Where the picture behind a chip is (PreviewPlace / PicturePlace in protocol.ts), as bytes or a file. */
+  private pictureAt(place: unknown): { file?: string; bytes?: { mediaType: string; data: string } } | undefined {
+    const at = (place ?? {}) as Message
+    const image = typeof at.image === 'number' ? at.image : -1
+    switch (at.kind) {
+      case 'file': {
+        const file = path.resolve(this.options.cwd, str(at.path))
+        return fs.existsSync(file) ? { file } : undefined
+      }
+      case 'queued': {
+        const entry = this.queue.of(str(at.sessionId)).find((e) => e.id === str(at.id))
+        const bytes = entry?.images[image]
+        return bytes ? { bytes } : undefined
+      }
+      case 'said': {
+        const tab = this.tabs.get(str(at.sessionId))
+        const sources = [tab?.conversationId, tab?.fork?.source].filter((id): id is string => Boolean(id))
+        for (const conversation of sources) {
+          const file = transcriptFile(this.options.cwd, conversation)
+          const bytes = file ? pictureInTranscript(file, str(at.uuid), image) : undefined
+          if (bytes) return { bytes }
+        }
+        return undefined
+      }
+      case 'bytes': {
+        const match = str(at.data).match(/^data:([^;,]+);base64,(.*)$/s)
+        return match ? { bytes: { mediaType: match[1], data: match[2] } } : undefined
+      }
+      default:
+        return undefined
+    }
+  }
+
+  /** The picture under the pointer; empty when there is none to read, so the preview says so. */
+  private previewImage(id: string, place: unknown): void {
+    if (!id) return
+    const found = this.pictureAt(place)
+    let data = ''
+    if (found?.file) data = dataUrlOfFile(found.file) ?? ''
+    else if (found?.bytes) data = `data:${found.bytes.mediaType};base64,${found.bytes.data}`
+    this.options.post({ type: 'imagePreview', id, data })
+  }
+
+  /** A click on a picture's chip: a file opens as itself; bytes are kept as a file first. */
+  private openPicture(id: string, place: unknown): void {
+    const found = this.pictureAt(place)
+    const file = found?.file ?? (found?.bytes ? this.pictures.keep(Buffer.from(found.bytes.data, 'base64'), found.bytes.mediaType) : undefined)
+    if (!file || !this.options.editor) {
+      this.options.post({ type: 'pictureUnopened', id })
+      return
+    }
+    this.options.editor.openFile(file)
+  }
+
+  /** The statistics drawn as a picture to share: into Downloads, and said so. */
+  private saveImage(name: string, data: string): void {
+    if (!data) return
+    try {
+      const file = saveDownload(name, data)
+      this.options.editor?.notify?.(`Saved ${path.basename(file)} in ${path.dirname(file)}`)
+    } catch (error) {
+      this.options.log(`the picture could not be saved: ${String(error)}`)
+    }
   }
 
   // --- Beside the conversation ------------------------------------------------------
@@ -989,7 +1367,9 @@ export class SessionHub {
   }
 
   private close(sessionId: string): void {
-    this.tabs.get(sessionId)?.process?.kill()
+    const tab = this.tabs.get(sessionId)
+    if (tab) this.keepClosed(tab)
+    tab?.process?.kill()
     this.tabs.delete(sessionId)
     this.queue.clear(sessionId)
     this.stats.noteSessionClosed(sessionId)
@@ -1011,6 +1391,8 @@ export class SessionHub {
       // A fork not started yet comes up as a new conversation holding its source up to the line it was cut at.
       fork: !tab.conversationId && tab.fork?.at ? { from: tab.fork.source, at: tab.fork.at } : undefined,
       settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
+      // Copies of the files the agent's tools change, for rewinding the code - as the terminal keeps them.
+      env: fileCheckpointing(this.options.cwd, this.settingSources()) ? { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' } : undefined,
       allowBypass: this.flags.allowBypass,
       onEvent: (event) => this.onEvent(tab, event),
       onStderr: (text) => this.options.log(`claude stderr (${tab.id}): ${text.trim()}`),
@@ -1165,6 +1547,10 @@ export class SessionHub {
         this.options.log(`could not move conversation ${id} to the trash: ${String(error)}`)
         outcome = 'refused'
       }
+    }
+    if (outcome === 'trashed' && this.closed.forget(id)) {
+      this.saveTabs()
+      this.options.post(this.closed.message())
     }
     this.options.post({ type: 'historyDeleted', id, outcome })
     this.options.post(this.historyMessage())

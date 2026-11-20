@@ -70,6 +70,11 @@ if (!args.includes('--print')) {
 // The conversation: one JSON object per line on stdin, events back on stdout. A fork is a new one.
 const session = args.includes('--fork-session') ? 'fake-fork-1' : 'fake-session-1'
 const asides = new Map()
+/** The person's messages so far, by uuid - what a rewind may cut back to. */
+const said = []
+/** Messages the file copies were kept for: they survive a cut of the conversation. */
+const checkpoints = new Set()
+let slowTurn
 let waiting
 const lines = readline.createInterface({ input: process.stdin })
 lines.on('line', (line) => {
@@ -89,6 +94,30 @@ lines.on('line', (line) => {
           },
         },
       })
+    } else if (subtype === 'rewind_files') {
+      const tracked = process.env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING === '1'
+      const known = checkpoints.has(message.request.user_message_id)
+      const response = !tracked
+        ? { canRewind: false, error: 'File rewinding is not enabled for this session' }
+        : !known
+          ? { canRewind: false, error: 'No file checkpoint found for this message' }
+          : message.request.dry_run
+            ? { canRewind: true, filesChanged: [`${process.cwd()}/src/a.ts`, '/elsewhere/b.ts'], insertions: 3, deletions: 1 }
+            : { canRewind: true }
+      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response } })
+    } else if (subtype === 'rewind_conversation') {
+      const at = said.findIndex((m) => m.uuid === message.request.target_message_uuid)
+      let response
+      if (at < 0) response = { rewound: false, reason: 'target_not_found', error: 'no such message' }
+      else if (slowTurn && !message.request.interrupt_if_running) response = { rewound: false, reason: 'turn_running', error: 'busy' }
+      else {
+        // Stopped and cut in the same breath: no result ever comes for that turn.
+        if (slowTurn) clearTimeout(slowTurn)
+        slowTurn = undefined
+        response = { rewound: true, prefillText: said[at].text }
+        said.splice(at)
+      }
+      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response } })
     } else if (subtype === 'list_models') {
       out({
         type: 'control_response',
@@ -160,6 +189,8 @@ lines.on('line', (line) => {
   if (message.type !== 'user') return
 
   const text = message.message.content.map((block) => block.text ?? '').join('\n')
+  said.push({ uuid: message.uuid, text })
+  checkpoints.add(message.uuid)
   out({ type: 'system', subtype: 'init', session_id: session, model: 'fake-model' })
   const finish = (reply) => {
     out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } })
@@ -186,7 +217,10 @@ lines.on('line', (line) => {
     return
   }
   if (text.includes('slow turn')) {
-    setTimeout(() => finish(`slow: ${text}`), 300)
+    slowTurn = setTimeout(() => {
+      slowTurn = undefined
+      finish(`slow: ${text}`)
+    }, text.includes('very slow') ? 3000 : 300)
     return
   }
   // Split one event over two writes, as a pipe may.
