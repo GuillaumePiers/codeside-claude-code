@@ -25,7 +25,7 @@ if (process.env.FAKE_CLAUDE_FAIL && words.startsWith(process.env.FAKE_CLAUDE_FAI
 }
 
 if (args[0] === '--help') {
-  out('Usage: claude [options]\n  --setting-sources <sources>  Comma-separated list\n  --allow-dangerously-skip-permissions  Enable bypass')
+  out('Usage: claude [options]\n  --setting-sources <sources>  Comma-separated list\n  --allow-dangerously-skip-permissions  Enable bypass\n  --tools <tools...>  Built-in tools')
   process.exit(0)
 }
 
@@ -57,10 +57,47 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'list') {
   process.exit(0)
 }
 
-if (args[0] === 'plugin') {
+if (args[0] === 'mcp' && (args[1] === 'add' || args[1] === 'remove')) {
+  if (args.includes('broken')) {
+    process.stderr.write('No such server: broken\n')
+    process.exit(1)
+  }
+  out(`${args[1] === 'add' ? 'Added' : 'Removed'} MCP server ${args.at(args[1] === 'add' ? -2 : -1)}`)
+  process.exit(0)
+}
+
+// A one-off `-p` run: `/config` and its changes, or a rewrite of a draft.
+if (args[0] === '-p') {
+  let input = ''
+  process.stdin.setEncoding('utf8')
+  process.stdin.on('data', (chunk) => (input += chunk))
+  process.stdin.on('end', () => {
+    const line = input.trim()
+    if (line === '/config') {
+      out('Usage: /config key=value [key=value ...]\n  autoCompact=true|false\n  language=<value>\n  editor=normal|vim\n  brandNew=a|b')
+    } else if (line.startsWith('/config ')) {
+      const [key, value] = line.slice(8).split('=')
+      const names = { autoCompact: 'autoCompactEnabled', editor: 'editorMode' }
+      const file = `${process.env.CLAUDE_CONFIG_DIR}/.claude.json`
+      let config = {}
+      try {
+        config = JSON.parse(fs.readFileSync(file, 'utf8'))
+      } catch {}
+      if (names[key]) config[names[key]] = value === 'true' ? true : value === 'false' ? false : value
+      fs.writeFileSync(file, JSON.stringify(config))
+      out(`Set ${key} to ${value}`)
+    } else if (args.includes('--tools')) {
+      out(`Improved: ${line.split('<<<DRAFT\n')[1]?.split('\nDRAFT>>>')[0] ?? ''} (${args.includes('--system-prompt') ? 'system' : 'bare'})`)
+    }
+    process.exit(0)
+  })
+} else if (args[0] === 'plugin') {
   out(`✔ Done: ${args.slice(1).join(' ')}`)
   process.exit(0)
 }
+
+// A `-p` run answers from its stdin handler above and never reaches the conversation below.
+if (args[0] === '-p') await new Promise(() => {})
 
 if (!args.includes('--print')) {
   process.stderr.write(`fake claude does not know: ${args.join(' ')}\n`)
@@ -118,6 +155,26 @@ lines.on('line', (line) => {
         said.splice(at)
       }
       out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response } })
+    } else if (subtype === 'mcp_status') {
+      out({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: message.request_id,
+          response: {
+            mcpServers: [
+              { name: 'files', status: 'connected', scope: 'project', config: { type: 'stdio', command: 'npx', args: ['files-server', '--root', '.'] } },
+              { name: 'docs', status: 'needs-auth', scope: 'user', config: { type: 'http', url: 'https://docs.example/mcp' }, error: 'Sign in' },
+            ],
+          },
+        },
+      })
+    } else if (subtype === 'mcp_reconnect' || subtype === 'stop_task') {
+      const ok = message.request.serverName !== 'broken' && message.request.task_id !== 'gone'
+      out({ type: 'control_response', response: ok ? { subtype: 'success', request_id: message.request_id, response: {} } : { subtype: 'error', request_id: message.request_id, error: 'not there' } })
+    } else if (subtype === 'mcp_authenticate') {
+      const url = message.request.serverName === 'docs' ? 'https://docs.example/oauth' : ''
+      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { authUrl: url } } })
     } else if (subtype === 'list_models') {
       out({
         type: 'control_response',

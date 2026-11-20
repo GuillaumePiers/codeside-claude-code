@@ -104,6 +104,9 @@ export class ClaudeProcess {
       }
     })
 
+    // A write racing the process's exit fails with EPIPE; left unhandled it would take the extension host down.
+    this.child.stdin.on('error', (error) => options.onStderr(`could not write to claude: ${error.message}`))
+
     this.child.stderr.setEncoding('utf8')
     this.child.stderr.on('data', (chunk: string) => options.onStderr(chunk))
 

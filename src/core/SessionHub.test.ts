@@ -595,6 +595,82 @@ describe('SessionHub', () => {
     expect(find('pictureUnopened')).toEqual({ type: 'pictureUnopened', id: 'o2' })
   })
 
+  it('lists the MCP servers of the conversation, and only out of a live process when asked so', async () => {
+    make().handle({ type: 'mcpList', sessionId: 't1', ifRunning: true })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(find('mcpServers')).toBeUndefined()
+    hub!.handle({ type: 'mcpList', sessionId: 't1' })
+    expect(await waitFor(() => find('mcpServers'))).toEqual({
+      type: 'mcpServers',
+      servers: [
+        { name: 'files', status: 'connected', scope: 'project', transport: 'stdio', command: 'npx files-server --root .', error: '' },
+        { name: 'docs', status: 'needs-auth', scope: 'user', transport: 'http', command: 'https://docs.example/mcp', error: 'Sign in' },
+      ],
+    })
+  })
+
+  it('reconnects and signs in to a server, and edits the list through the CLI', async () => {
+    const opened: string[] = []
+    make({ editor: { ...editorStub(), openExternal: (url: string) => opened.push(url) } }).handle({ type: 'mcpReconnect', sessionId: 't1', name: 'files' })
+    expect(await waitFor(() => find('mcpActionResult'))).toEqual({ type: 'mcpActionResult', ok: true, message: 'Reconnecting files…' })
+    hub!.handle({ type: 'mcpAuthenticate', sessionId: 't1', name: 'docs' })
+    await waitFor(() => (opened.length ? true : undefined))
+    expect(opened).toEqual(['https://docs.example/oauth'])
+    posted = []
+    hub!.handle({ type: 'mcpAdd', sessionId: 't1', name: 'new', command: 'npx new-server', transport: 'stdio' })
+    expect(await waitFor(() => find('mcpActionResult'))).toEqual({ type: 'mcpActionResult', ok: true, message: 'Added MCP server new' })
+    posted = []
+    hub!.handle({ type: 'mcpRemove', sessionId: 't1', name: 'broken' })
+    expect(await waitFor(() => find('mcpActionResult'))).toEqual({ type: 'mcpActionResult', ok: false, message: 'No such server: broken' })
+  })
+
+  it('shows Claude Code\'s own settings and changes one through the CLI', async () => {
+    make().handle({ type: 'askClaudeConfig' })
+    expect(find('claudeConfig')).toEqual({ type: 'claudeConfig', settings: [], loading: true })
+    const ready = await waitFor(() => find('claudeConfig', (m) => (m.settings as unknown[]).length > 0))
+    expect((ready.settings as { key: string }[]).map((s) => s.key)).toEqual(['autoCompact', 'language', 'editor', 'brandNew'])
+    posted = []
+    hub!.handle({ type: 'setClaudeConfig', key: 'autoCompact', value: 'false' })
+    const changed = await waitFor(() => find('claudeConfig'))
+    expect(changed.outcome).toEqual({ key: 'autoCompact', ok: true, message: 'Set autoCompact to false' })
+    expect((changed.settings as { key: string; value?: string }[]).find((s) => s.key === 'autoCompact')?.value).toBe('false')
+    posted = []
+    hub!.handle({ type: 'setClaudeConfig', key: 'autoCompact', value: 'rm -rf' })
+    expect(find('claudeConfig')).toMatchObject({ outcome: { key: 'autoCompact', ok: false } })
+  })
+
+  it('answers /status, rewrites a draft, stops a task and shows a workflow agent', async () => {
+    make().handle({ type: 'sessionInfo', sessionId: 't1' })
+    expect(find('sessionInfo')).toEqual({ type: 'sessionInfo', sessionId: 't1' })
+    hub!.handle({ type: 'setImproveInstructions', text: 'Be brief.' })
+    hub!.handle({ type: 'improvePrompt', sessionId: 't1', id: 'i1', draft: 'make it work', attachments: [] })
+    expect(await waitFor(() => find('promptImproved'))).toEqual({ type: 'promptImproved', sessionId: 't1', id: 'i1', text: 'Improved: make it work (bare)' })
+    hub!.handle({ type: 'improvePrompt', sessionId: 't1', id: 'i2', draft: '  ', attachments: [] })
+    expect(await waitFor(() => find('promptImproved', (m) => m.id === 'i2'))).toMatchObject({ error: 'There is nothing in the field to rewrite.' })
+
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+    await waitFor(() => find('conversation'))
+    hub!.handle({ type: 'stopTask', sessionId: 't1', taskId: 'gone' })
+    expect(await waitFor(() => find('error'))).toEqual({ type: 'error', sessionId: 't1', message: "Couldn't stop the task: not there" })
+
+    const run = path.join(home, 'projects', slugFor(project), 'fake-session-1', 'subagents', 'workflows', 'run-1')
+    writeJsonl(path.join(run, 'agent-a7.jsonl'), [{ type: 'user', message: { content: 'errand' } }])
+    hub!.handle({ type: 'agentTranscript', sessionId: 't1', agentId: 'a7' })
+    expect(find('agentTranscript')).toMatchObject({ agentId: 'a7', found: true, prompt: 'errand' })
+    hub!.handle({ type: 'agentTranscript', sessionId: 't1', agentId: '../x' })
+    expect(find('agentTranscript', (m) => m.agentId === '../x')).toMatchObject({ found: false })
+    expect(find('init')).toBeUndefined()
+  })
+
+  it('passes a panel key to the page and draws the keys it has', async () => {
+    make({ panelKeys: { newTab: ['ctrl+t'] } }).handle({ type: 'ready' })
+    await waitFor(() => find('init'))
+    expect(find('panelKeys')).toMatchObject({ keys: { newTab: [[{ text: 'Ctrl' }, { text: 'T' }]] } })
+    expect(find('init')).toMatchObject({ improve: { instructions: '', builtIn: expect.stringContaining('Rewrite the draft') as string } })
+    hub!.panelKey('nextTab')
+    expect(find('panelKey')).toEqual({ type: 'panelKey', command: 'nextTab' })
+  })
+
   it('logs what it does not handle yet', () => {
     make().handle({ type: 'somethingNew', x: 1 })
     expect(logged).toEqual(['not handled yet: {"type":"somethingNew","x":1}'])

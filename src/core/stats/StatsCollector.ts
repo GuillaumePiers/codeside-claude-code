@@ -368,6 +368,12 @@ export class StatsCollector {
     })
   }
 
+  /** The most MCP servers connected at once. */
+  noteMcp(connected: number): void {
+    if (connected <= 0) return
+    this.update((day) => (day.mcpConnected = Math.max(day.mcpConnected, connected)))
+  }
+
   notePlugins(enabled: number): void {
     if (enabled <= 0) return
     this.update((day) => (day.plugins = Math.max(day.plugins, enabled)))

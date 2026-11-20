@@ -12,7 +12,11 @@ import { Plugins } from './Plugins'
 import { FORK_WHOLE, type ForkOrigin, inheritedUuids, resolveFork, seamEvent } from './Fork'
 import { type QueueEntry, SessionQueue } from './Queue'
 import { runShell } from './Shell'
-import { ALLOW_BYPASS_FLAG, supportsFlag } from './CliHelp'
+import { ALLOW_BYPASS_FLAG, runCli, supportsFlag } from './CliHelp'
+import { type Entry as ConfigEntry, commandFor, parseCatalog, settingsOf } from './ClaudeConfig'
+import { BUILT_IN_INSTRUCTIONS, improvePrompt } from './Improver'
+import { agentTranscript } from './Agents'
+import { type PanelKeyName, panelKeysMessage } from './PanelKeys'
 import {
   SETTING_SOURCES_FLAG,
   bypassAllowedBySettings,
@@ -68,6 +72,8 @@ export interface HubOptions {
   projectStore?: { get(): ProjectSettings | undefined; set(value: ProjectSettings): void }
   /** Where the statistics are kept for the whole machine (a JSON file); in memory only when absent. */
   statsFile?: string
+  /** The panel's keys as VSCode binds them, by command, for the cheat sheet and the hints. */
+  panelKeys?: Partial<Record<PanelKeyName, string[]>>
   /** Where pasted files and pictures opened from a chip are kept; the system's temp folder when absent. */
   picturesDir?: string
   /** The editor's name, shown under a shared picture of the statistics. */
@@ -99,6 +105,8 @@ export interface HubOptions {
     clipboardRead?: () => Promise<string>
     /** A short notice in the editor's own corner. */
     notify?: (text: string) => void
+    /** The keyboard shortcuts editor, filtered down to the panel's own keys. */
+    openKeymap?: () => void
     openFile: (filePath: string, line?: number, column?: number) => void
     openExternal: (url: string) => void
     clipboardWrite: (text: string) => void
@@ -211,6 +219,12 @@ export class SessionHub {
   /** Tabs whose conversation is being cut: what is queued waits for the answer. */
   private readonly rewinding = new Set<string>()
   private readonly pictures: Pictures
+  /** Claude Code's `/config` catalogue, read from the CLI once per executable. */
+  private configCatalog: { executable: string; entries: ConfigEntry[] } | undefined
+  private configChanging = false
+  /** Tabs whose process has to be raised again once its turn ends (an MCP server added or removed). */
+  private readonly restartPending = new Set<string>()
+  private disposed = false
 
   constructor(private readonly options: HubOptions) {
     this.settings = new Settings(options.store)
@@ -500,6 +514,50 @@ export class SessionHub {
           this.options.post(this.closed.message())
         }
         return
+      case 'mcpList':
+        void this.mcpList(sessionId, message.ifRunning === true)
+        return
+      case 'mcpReconnect':
+        void this.mcpReconnect(sessionId, str(message.name))
+        return
+      case 'mcpAuthenticate':
+        void this.mcpAuthenticate(sessionId, str(message.name))
+        return
+      case 'mcpAdd':
+      case 'mcpRemove':
+        void this.mcpEdit(sessionId, message)
+        return
+      case 'askClaudeConfig':
+        void this.sendClaudeConfig()
+        return
+      case 'setClaudeConfig':
+        void this.setClaudeConfig(str(message.key), str(message.value))
+        return
+      case 'sessionInfo': {
+        const conversationId = this.tabs.get(sessionId)?.conversationId
+        this.options.post({ type: 'sessionInfo', sessionId, ...(conversationId ? { conversationId } : {}) })
+        return
+      }
+      case 'improvePrompt':
+        void this.improve(sessionId, message)
+        return
+      case 'setImproveInstructions':
+        this.settings.update({ improveInstructions: str(message.text).slice(0, 20_000) })
+        return
+      case 'openKeymap':
+        this.options.editor?.openKeymap?.()
+        return
+      case 'agentTranscript':
+        this.options.post({
+          type: 'agentTranscript',
+          sessionId,
+          agentId: str(message.agentId),
+          ...agentTranscript(this.options.cwd, this.tabs.get(sessionId)?.conversationId, str(message.agentId)),
+        })
+        return
+      case 'stopTask':
+        void this.stopTask(sessionId, str(message.taskId))
+        return
       case 'clipboardRead':
         void this.clipboardRead(str(message.id))
         return
@@ -580,7 +638,13 @@ export class SessionHub {
     }
   }
 
+  /** One of the panel's keys pressed in VSCode (see the codeside.* commands): the page knows what it means. */
+  panelKey(command: PanelKeyName): void {
+    this.options.post({ type: 'panelKey', command })
+  }
+
   dispose(): void {
+    this.disposed = true
     for (const tab of this.tabs.values()) tab.process?.kill()
     this.tabs.clear()
     this.stats.dispose()
@@ -600,6 +664,7 @@ export class SessionHub {
         preferences: this.preferencesMessage(),
         ...(this.settings.value.sounds ? { sounds: this.settings.value.sounds } : {}),
         settingSources: this.settingSources(),
+        improve: { instructions: this.settings.value.improveInstructions ?? '', builtIn: BUILT_IN_INSTRUCTIONS },
       },
       { type: 'auth', ...auth },
       this.themeMessage(),
@@ -611,6 +676,7 @@ export class SessionHub {
       { type: 'activeTab', sessionId: this.activeTab },
       { type: 'drafts', drafts: this.drafts },
       this.closed.message(),
+      ...(this.options.panelKeys ? [panelKeysMessage(this.options.panelKeys, process.platform === 'darwin')] : []),
       ...[...this.tabs.values()].map((tab) => ({ type: 'sessionTitle', sessionId: tab.id, title: tab.title })),
     ])
     this.replayTabs()
@@ -951,6 +1017,181 @@ export class SessionHub {
     if (!next) return
     this.options.post(this.queue.message(tab.id))
     this.deliver(tab, next)
+  }
+
+  // --- MCP servers ------------------------------------------------------------------
+
+  /** Later, unless the hub has gone meanwhile. */
+  private later(ms: number, work: () => void): void {
+    const timer = setTimeout(() => {
+      if (!this.disposed) work()
+    }, ms)
+    timer.unref?.()
+  }
+
+  /**
+   * The servers as the conversation's process holds them - asked of the process, as `/mcp` is. `ifRunning`
+   * answers only out of a process already up: raising one costs every server it is configured with.
+   */
+  private async mcpList(sessionId: string, ifRunning = false): Promise<void> {
+    const tab = this.tabs.get(sessionId) ?? (ifRunning ? undefined : this.tab(sessionId))
+    if (!tab || (ifRunning && !tab.process)) return
+    const process = tab.process ?? this.start(tab)
+    const answer = await process.request('mcp_status', {}, 30_000)
+    if (!answer.response) {
+      this.options.post({ type: 'mcpActionResult', ok: false, message: answer.error ?? '' })
+      return
+    }
+    const servers = (Array.isArray(answer.response.mcpServers) ? (answer.response.mcpServers as Message[]) : []).map((server) => {
+      const config = (server.config as Message | undefined) ?? {}
+      const args = Array.isArray(config.args) ? config.args.filter((a): a is string => typeof a === 'string').join(' ') : ''
+      return {
+        name: str(server.name),
+        status: str(server.status),
+        scope: str(server.scope),
+        transport: str(config.type),
+        command: str(config.url).trim() || [str(config.command), args].filter((part) => part.trim()).join(' '),
+        error: str(server.error),
+      }
+    })
+    this.stats.noteMcp(servers.filter((server) => server.status === 'connected').length)
+    this.options.post({ type: 'mcpServers', servers })
+  }
+
+  private async mcpReconnect(sessionId: string, name: string): Promise<void> {
+    if (!name) return
+    const tab = this.tab(sessionId)
+    const answer = await (tab.process ?? this.start(tab)).request('mcp_reconnect', { serverName: name }, 30_000)
+    if (!answer.response) {
+      this.options.post({ type: 'mcpActionResult', ok: false, message: answer.error ?? '' })
+      return
+    }
+    this.options.post({ type: 'mcpActionResult', ok: true, message: `Reconnecting ${name}…` })
+    // The handshake takes seconds: asked at once, the status would be the previous one.
+    this.later(3_000, () => void this.mcpList(sessionId))
+  }
+
+  /** A sign-in to a server: its address opens in the browser, the CLI catches the code, the list follows. */
+  private async mcpAuthenticate(sessionId: string, name: string): Promise<void> {
+    if (!name) return
+    const tab = this.tab(sessionId)
+    const answer = await (tab.process ?? this.start(tab)).request('mcp_authenticate', { serverName: name }, 30_000)
+    if (!answer.response) {
+      this.options.post({ type: 'mcpActionResult', ok: false, message: answer.error ?? '' })
+      return
+    }
+    const url = str(answer.response.authUrl)
+    if (!url) {
+      this.options.post({ type: 'mcpActionResult', ok: true, message: `${name} is signed in.` })
+      this.later(2_000, () => void this.mcpList(sessionId))
+      return
+    }
+    this.options.editor?.openExternal(url)
+    this.options.post({ type: 'mcpActionResult', ok: true, message: `Finish signing in to ${name} in the browser - the list updates itself.` })
+    for (const delay of [10_000, 25_000, 60_000]) this.later(delay, () => void this.mcpList(sessionId))
+  }
+
+  /**
+   * Adding and removing are config edits, through `claude mcp add|remove`. A server only comes up in a new
+   * process, so the tab's process is raised again - after its turn, if one is running.
+   */
+  private async mcpEdit(sessionId: string, message: Message): Promise<void> {
+    const name = str(message.name).trim()
+    if (!name) return
+    const args =
+      message.type === 'mcpAdd'
+        ? ['mcp', 'add', ...(str(message.transport) ? ['--transport', str(message.transport)] : []), name, str(message.command).trim()]
+        : ['mcp', 'remove', name]
+    if (message.type === 'mcpAdd' && !str(message.command).trim()) return
+    const run = await runCli(this.executable, args, this.options.cwd)
+    if (!run.ok) {
+      this.options.post({ type: 'mcpActionResult', ok: false, message: run.stderr.trim() || run.stdout.trim() })
+      return
+    }
+    this.options.post({
+      type: 'mcpActionResult',
+      ok: true,
+      message: run.stdout.trim() || (message.type === 'mcpAdd' ? `Added ${name}.` : `Removed ${name}.`),
+    })
+    const tab = this.tabs.get(sessionId)
+    if (!tab?.process) return
+    if (tab.status === 'running') this.restartPending.add(tab.id)
+    else this.restartProcess(tab)
+  }
+
+  /** The tab's process raised again on the same conversation, and its servers asked for once it is up. */
+  private restartProcess(tab: Tab): void {
+    const old = tab.process
+    tab.process = undefined
+    old?.kill()
+    this.start(tab)
+    this.later(3_000, () => void this.mcpList(tab.id))
+  }
+
+  private async stopTask(sessionId: string, taskId: string): Promise<void> {
+    const process = this.tabs.get(sessionId)?.process
+    if (!process || !taskId) return
+    const answer = await process.request('stop_task', { task_id: taskId })
+    if (!answer.response) this.options.post({ type: 'error', sessionId, message: `Couldn't stop the task: ${answer.error ?? ''}` })
+  }
+
+  // --- Claude Code's own settings and the improve button -------------------------------
+
+  private claudeConfigMessage(entries?: ConfigEntry[], extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return { type: 'claudeConfig', settings: entries ? settingsOf(entries, this.options.cwd, this.settingSources()) : [], ...extra }
+  }
+
+  /** The `/config` screen: the catalogue the CLI prints, read once per executable, and the values from its files. */
+  private async sendClaudeConfig(): Promise<ConfigEntry[] | undefined> {
+    if (this.configCatalog?.executable === this.executable) {
+      this.options.post(this.claudeConfigMessage(this.configCatalog.entries))
+      return this.configCatalog.entries
+    }
+    this.options.post(this.claudeConfigMessage(undefined, { loading: true }))
+    const run = await runCli(this.executable, ['-p', '--no-session-persistence'], this.options.cwd, '/config')
+    const entries = parseCatalog(run.stdout)
+    if (entries.length === 0) {
+      const missing = !run.ok && /ENOENT|not found/i.test(run.stderr)
+      this.options.post(this.claudeConfigMessage(undefined, { error: missing ? 'noCli' : 'unreadable' }))
+      return undefined
+    }
+    this.configCatalog = { executable: this.executable, entries }
+    this.options.post(this.claudeConfigMessage(entries))
+    return entries
+  }
+
+  private async setClaudeConfig(key: string, value: string): Promise<void> {
+    const entries = this.configCatalog?.entries
+    const command = entries ? commandFor(entries, key, value) : undefined
+    if (!entries || !command || this.configChanging) {
+      this.options.post(this.claudeConfigMessage(entries, { outcome: { key, ok: false } }))
+      return
+    }
+    this.configChanging = true
+    const valueOf = (): string | undefined => settingsOf(entries.filter((e) => e.key === key), this.options.cwd, this.settingSources())[0]?.value
+    const before = valueOf()
+    const run = await runCli(this.executable, ['-p', '--no-session-persistence'], this.options.cwd, command)
+    this.configChanging = false
+    const after = valueOf()
+    const free = entries.find((e) => e.key === key)?.free === true
+    // A free value comes back as the CLI spelled it ("ja" is stored as "Japanese").
+    const ok = run.ok && (after === undefined || after.toLowerCase() === value.trim().toLowerCase() || (free && after !== before))
+    const said = (run.ok ? run.stdout : run.stderr).trim().slice(0, 400)
+    this.options.post(this.claudeConfigMessage(entries, { outcome: { key, ok, ...(said ? { message: said } : {}) } }))
+  }
+
+  private async improve(sessionId: string, message: Message): Promise<void> {
+    const id = str(message.id)
+    if (!id) return
+    const list = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [])
+    const result = await improvePrompt(this.executable, this.options.cwd, {
+      draft: str(message.draft),
+      attachments: list(message.attachments),
+      rejected: list(message.rejected),
+      instructions: this.settings.value.improveInstructions ?? '',
+      settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
+    })
+    this.options.post({ type: 'promptImproved', sessionId, id, ...result })
   }
 
   // --- Rewind and putting files back ------------------------------------------------
@@ -1776,7 +2017,8 @@ export class SessionHub {
     tab.status = status
     this.stats.noteStatus(tab.id, status === 'running')
     this.options.post({ type: 'status', sessionId: tab.id, state: status })
-    // The turn is over, whichever way it ended: what was queued behind it goes now.
+    // The turn is over, whichever way it ended: a process waiting to be raised again goes first, then the queue.
+    if (status === 'idle' && this.restartPending.delete(tab.id)) this.restartProcess(tab)
     if (status === 'idle') this.runQueued(tab)
   }
 

@@ -46,6 +46,30 @@
       {
         "command": "codeside.sendSelection",
         "title": "Send Selection to Codeside"
+      },
+      {
+        "command": "codeside.nextTab",
+        "title": "Codeside: Next Tab"
+      },
+      {
+        "command": "codeside.previousTab",
+        "title": "Codeside: Previous Tab"
+      },
+      {
+        "command": "codeside.newTab",
+        "title": "Codeside: New Tab"
+      },
+      {
+        "command": "codeside.closeTab",
+        "title": "Codeside: Close Tab"
+      },
+      {
+        "command": "codeside.reopenTab",
+        "title": "Codeside: Reopen Closed Tab"
+      },
+      {
+        "command": "codeside.queue",
+        "title": "Codeside: Queue Message"
       }
     ],
     "configuration": {
@@ -65,6 +89,32 @@
           "when": "editorHasSelection",
           "group": "navigation@100"
         }
+      ],
+      "commandPalette": [
+        {
+          "command": "codeside.nextTab",
+          "when": "focusedView == 'codeside.panel'"
+        },
+        {
+          "command": "codeside.previousTab",
+          "when": "focusedView == 'codeside.panel'"
+        },
+        {
+          "command": "codeside.newTab",
+          "when": "focusedView == 'codeside.panel'"
+        },
+        {
+          "command": "codeside.closeTab",
+          "when": "focusedView == 'codeside.panel'"
+        },
+        {
+          "command": "codeside.reopenTab",
+          "when": "focusedView == 'codeside.panel'"
+        },
+        {
+          "command": "codeside.queue",
+          "when": "focusedView == 'codeside.panel'"
+        }
       ]
     },
     "keybindings": [
@@ -73,6 +123,42 @@
         "key": "ctrl+alt+k",
         "mac": "cmd+alt+k",
         "when": "editorTextFocus"
+      },
+      {
+        "command": "codeside.nextTab",
+        "key": "ctrl+pagedown",
+        "mac": "cmd+shift+]",
+        "when": "focusedView == 'codeside.panel'"
+      },
+      {
+        "command": "codeside.previousTab",
+        "key": "ctrl+pageup",
+        "mac": "cmd+shift+[",
+        "when": "focusedView == 'codeside.panel'"
+      },
+      {
+        "command": "codeside.newTab",
+        "key": "ctrl+t",
+        "mac": "cmd+t",
+        "when": "focusedView == 'codeside.panel'"
+      },
+      {
+        "command": "codeside.closeTab",
+        "key": "ctrl+w",
+        "mac": "cmd+w",
+        "when": "focusedView == 'codeside.panel'"
+      },
+      {
+        "command": "codeside.reopenTab",
+        "key": "ctrl+shift+t",
+        "mac": "cmd+shift+t",
+        "when": "focusedView == 'codeside.panel'"
+      },
+      {
+        "command": "codeside.queue",
+        "key": "alt+enter",
+        "mac": "alt+enter",
+        "when": "focusedView == 'codeside.panel'"
       }
     ]
   },
