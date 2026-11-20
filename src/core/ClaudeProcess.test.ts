@@ -40,12 +40,16 @@ describe('ClaudeProcess', () => {
     return { process: running, events, stderr, exits }
   }
 
+  /** The fake CLI creates the file before it writes the line: wait for the whole line. */
+  const launched = (): Promise<true> =>
+    waitFor(() => (fs.existsSync(argsFile) && fs.readFileSync(argsFile, 'utf8').includes('\n') ? true : undefined))
+
   const launchArgs = (): string[] => JSON.parse(fs.readFileSync(argsFile, 'utf8').trim().split('\n')[0]) as string[]
 
   it('starts the CLI in stream-json with the tab’s model, effort, mode and conversation', async () => {
     const { process } = start({ model: 'opus', effort: 'ultracode', mode: 'manual', resume: 'conv-1' })
     process.sendPrompt('hi')
-    await waitFor(() => (fs.existsSync(argsFile) ? true : undefined))
+    await launched()
     expect(launchArgs()).toEqual([
       '--print', '--verbose',
       '--output-format', 'stream-json',
@@ -61,7 +65,7 @@ describe('ClaudeProcess', () => {
 
   it('leaves the effort to the CLI on auto', async () => {
     start({ effort: 'auto' })
-    await waitFor(() => (fs.existsSync(argsFile) ? true : undefined))
+    await launched()
     expect(launchArgs()).not.toContain('--effort')
   })
 

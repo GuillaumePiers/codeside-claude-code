@@ -39,6 +39,20 @@ describe('SearchIndex', () => {
   const index = (): SearchIndex => new SearchIndex(store, listed)
   const uuids = (found: { hits: { message: { uuid: string } }[] }): string[] => found.hits.map((hit) => hit.message.uuid)
 
+  /**
+   * The copy made unwritable - a full disk, a file held by an antivirus - by a folder standing in its
+   * place: read-only rights do not stop root, which the CI runs as. Returns how to put the file back.
+   */
+  const breakCopy = (copy: string): (() => void) => {
+    const kept = fs.readFileSync(copy)
+    fs.rmSync(copy)
+    fs.mkdirSync(copy)
+    return () => {
+      fs.rmSync(copy, { recursive: true })
+      fs.writeFileSync(copy, kept)
+    }
+  }
+
   it('finds the words of every conversation', async () => {
     transcript('a', line('user', 'u1', 'the meters do not shrink'), line('assistant', 'a1', 'I will let them give way'))
     transcript('b', line('user', 'u2', 'почему баланс не показывается'))
@@ -95,13 +109,12 @@ describe('SearchIndex', () => {
     const searched = index()
     await searched.refresh({ force: true })
 
-    const copy = path.join(store, 'a.jsonl')
-    fs.chmodSync(copy, 0o444)
+    const repair = breakCopy(path.join(store, 'a.jsonl'))
     fs.appendFileSync(file, line('assistant', 'a1', 'words that failed to reach the disk'))
     expect(await searched.refresh({ force: true })).toBe(true)
     expect(searched.size).toBe(2)
 
-    fs.chmodSync(copy, 0o644)
+    repair()
     const again = index()
     expect(again.size).toBe(1)
     expect(await again.refresh({ force: true })).toBe(true)
@@ -114,11 +127,10 @@ describe('SearchIndex', () => {
     const searched = index()
     await searched.refresh({ force: true })
 
-    const copy = path.join(store, 'a.jsonl')
-    fs.chmodSync(copy, 0o444)
+    const repair = breakCopy(path.join(store, 'a.jsonl'))
     fs.appendFileSync(file, line('assistant', 'a1', 'second words'))
     await searched.refresh({ force: true })
-    fs.chmodSync(copy, 0o644)
+    repair()
     await searched.refresh({ force: true })
 
     const again = new SearchIndex(store, () => [])

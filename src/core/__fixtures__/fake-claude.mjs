@@ -97,7 +97,11 @@ if (args[0] === '-p') {
       out({ type: 'system', subtype: 'init' })
       out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: `${process.cwd()}/sessions.txt` } }] } })
       out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Grep', input: { pattern: request } }] } })
-      if (request.includes('hang')) return
+      // Stays until killed: with nothing left to wait on, Node would end the run on the top-level await below.
+      if (request.includes('hang')) {
+        setInterval(() => {}, 1_000)
+        return
+      }
       if (request.includes('refuse')) {
         out({ type: 'result', is_error: true, result: 'Not logged in' })
         process.exit(0)
