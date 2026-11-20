@@ -1,4 +1,5 @@
 import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import { firstText, projectDirectories } from '../History'
 import { cutLines } from '../Rewind'
@@ -8,6 +9,8 @@ import { type IndexedMessage, type Speaker, commandTitle, isCommand, messageOf }
 /** The shape of the copy on disk; a change here rebuilds every project's copy from the transcripts. */
 export const FORMAT = 2
 export const MANIFEST_FILE = 'manifest.json'
+export const CORPUS_DIR = 'corpus'
+export const SESSIONS_FILE = 'sessions.txt'
 /** How long a refresh is trusted for - a search that answers as one types asks many times a second. */
 export const REFRESH_INTERVAL_MS = 1_500
 const CHUNK_BYTES = 1 << 18
@@ -43,6 +46,8 @@ class Conversation {
   stale = false
   /** The reading under way met a rewind's mark: the cut turns come out once it is done. */
   rewound = false
+  /** The index's version this conversation was last written into the model's corpus at. */
+  corpusVersion = -1
 
   constructor(readonly id: string) {}
 
@@ -94,6 +99,8 @@ export class SearchIndex {
   private running?: Promise<boolean>
   /** The manifest owes the disk a write that no change of the index called for. */
   private manifestDue = false
+  /** Moves on every change, so the corpus knows what is current. */
+  private version = 0
 
   constructor(
     /** Where the copy lives; memory only when undefined. */
@@ -151,6 +158,46 @@ export class SearchIndex {
   messagesIn(conversation: string): number {
     this.load()
     return this.conversations.get(conversation)?.messages.length ?? 0
+  }
+
+  /**
+   * The conversations as plain text for the model to search: one file per conversation, each message
+   * under a `## <uuid> <time> <you|claude>` header, and a list of them all. Only what changed since the
+   * last write is written again; a conversation gone from the transcripts leaves the folder too.
+   */
+  corpus(): string {
+    this.load()
+    const folder = path.join(this.directory ?? path.join(os.tmpdir(), 'codeside-search'), CORPUS_DIR)
+    fs.mkdirSync(folder, { recursive: true })
+    const wanted = new Set<string>([SESSIONS_FILE])
+    for (const conversation of this.conversations.values()) {
+      const name = `${conversation.id}.txt`
+      wanted.add(name)
+      if (conversation.corpusVersion === this.version && fs.existsSync(path.join(folder, name))) continue
+      writeAtomically(path.join(folder, name), corpusText(conversation))
+      conversation.corpusVersion = this.version
+    }
+    writeAtomically(path.join(folder, SESSIONS_FILE), this.sessionsText())
+    for (const name of fs.readdirSync(folder)) if (!wanted.has(name)) fs.rmSync(path.join(folder, name), { force: true })
+    return folder
+  }
+
+  private sessionsText(): string {
+    const lines = [
+      '# One line per conversation: id | first message .. last message | messages | title',
+      '# Every conversation is in <id>.txt; there each message starts with a header line: ## <uuid> <time> <you|claude>',
+    ]
+    const conversations = [...this.conversations.values()]
+      .filter((conversation) => conversation.messages.length > 0)
+      .sort((a, b) => b.messages[b.messages.length - 1].at - a.messages[a.messages.length - 1].at)
+    for (const conversation of conversations) {
+      const first = conversation.messages[0]
+      const last = conversation.messages[conversation.messages.length - 1]
+      lines.push(
+        `${conversation.id} | ${localTime(first.at)} .. ${localTime(last.at)} | ${conversation.messages.length} | ${conversation.title.replace(/\n/g, ' ')}`,
+      )
+    }
+    return `${lines.join('\n')}\n`
   }
 
   private async update(): Promise<boolean> {
@@ -216,7 +263,10 @@ export class SearchIndex {
       changed = true
     }
 
-    if (changed) this.index = undefined
+    if (changed) {
+      this.index = undefined
+      this.version += 1
+    }
     if (changed || this.manifestDue) {
       this.manifestDue = false
       try {
@@ -410,6 +460,23 @@ export class SearchIndex {
   private messagesFile(id: string): string {
     return path.join(this.directory ?? '', `${id}.jsonl`)
   }
+}
+
+const instant = (at: number): string => (at > 0 ? new Date(at).toISOString().replace(/\.000Z$/, 'Z') : '-')
+
+const pad = (n: number): string => String(n).padStart(2, '0')
+
+/** yyyy-MM-dd HH:mm in the machine's own time zone, as the person remembers when something was said. */
+const localTime = (at: number): string => {
+  if (at <= 0) return '-'
+  const d = new Date(at)
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+const corpusText = (conversation: Conversation): string => {
+  let text = `# ${conversation.title}\n# conversation ${conversation.id}\n`
+  for (const message of conversation.messages) text += `\n## ${message.uuid} ${instant(message.at)} ${message.speaker}\n${message.text}\n`
+  return text
 }
 
 const countLines = (text: string): number => {

@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { tempDir } from '../__fixtures__/fakeClaude'
-import { REFRESH_INTERVAL_MS, SearchIndex } from './SearchIndex'
+import { CORPUS_DIR, REFRESH_INTERVAL_MS, SESSIONS_FILE, SearchIndex } from './SearchIndex'
 
 const line = (kind: string, uuid: string, text: string, at = '2026-08-14T09:12:00.000Z', parent?: string | null): string =>
   `${JSON.stringify({
@@ -186,6 +186,27 @@ describe('SearchIndex', () => {
     await searched.refresh({ force: true })
     expect(searched.titleOf('d')).toBe('/deploy staging')
     expect(searched.lookup('d', 'u1')?.text).toBe('/deploy staging')
+  })
+
+  it('writes the conversations as text for the model, one header per message', async () => {
+    transcript('a', line('user', 'u1', 'Кнопка поиска', '2026-08-14T09:12:00.000Z'), line('assistant', 'a1', 'Looked at it', '2026-08-14T09:13:00.000Z'))
+    const searched = index()
+    await searched.refresh({ force: true })
+    const corpus = searched.corpus()
+    expect(corpus).toBe(path.join(store, CORPUS_DIR))
+    const text = fs.readFileSync(path.join(corpus, 'a.txt'), 'utf8')
+    expect(text).toContain('# Кнопка поиска\n# conversation a\n')
+    expect(text).toContain('## u1 2026-08-14T09:12:00Z you\nКнопка поиска\n')
+    expect(text).toContain('## a1 2026-08-14T09:13:00Z claude\nLooked at it\n')
+    const sessions = fs.readFileSync(path.join(corpus, SESSIONS_FILE), 'utf8')
+    expect(sessions).toContain('a | ')
+    expect(sessions).toContain('| 2 | Кнопка поиска')
+
+    // A conversation gone from the transcripts leaves the corpus too.
+    fs.rmSync(path.join(transcripts, 'a.jsonl'))
+    await searched.refresh({ force: true })
+    searched.corpus()
+    expect(fs.existsSync(path.join(corpus, 'a.txt'))).toBe(false)
   })
 
   it('does not refresh again within its interval unless forced', async () => {

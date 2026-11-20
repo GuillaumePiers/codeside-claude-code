@@ -18,7 +18,9 @@ import { BUILT_IN_INSTRUCTIONS, improvePrompt } from './Improver'
 import { agentTranscript } from './Agents'
 import { DebugTrail, debugReport } from './Feedback'
 import { SearchIndex, transcriptsOf } from './search/SearchIndex'
-import type { Hit } from './search/TextIndex'
+import { snippetAround, type Hit } from './search/TextIndex'
+import { AiRuns } from './search/AiRuns'
+import { aiSearch } from './search/AiSearch'
 import { type PanelKeyName, panelKeysMessage } from './PanelKeys'
 import {
   SETTING_SOURCES_FLAG,
@@ -195,6 +197,13 @@ const SEARCH_LIMIT = 50
 const SEARCH_TEXT_LIMIT = 3_000
 /** Late enough not to compete with the opening of the project, early enough to be done before anybody searches. */
 const SEARCH_WARM_UP_MS = 20_000
+const ERROR_LIMIT = 160
+
+/** The CLI can be verbose when it is unhappy; the strip above the results has room for one line. */
+const shortError = (message: string): string => {
+  const line = message.split('\n').map((l) => l.trim()).find((l) => l) ?? 'The search failed.'
+  return line.length > ERROR_LIMIT ? `${line.slice(0, ERROR_LIMIT)}…` : line
+}
 
 const USAGE_DECLINED = { type: 'usageStats', consent: 'declined', lastSent: 0 } as const
 
@@ -235,6 +244,8 @@ export class SessionHub {
   private readonly closed = new ClosedTabs()
   private readonly trail = new DebugTrail()
   private searchIndexOf?: SearchIndex
+  /** The model's searches under way, by request: a cancel may come before the process does. */
+  private readonly aiRuns = new AiRuns<() => void>((stop) => stop())
   private readonly searchWarmUp: NodeJS.Timeout
   private cliVersion?: Promise<string>
   /** Tabs whose conversation is being cut: what is queued waits for the answer. */
@@ -525,6 +536,12 @@ export class SessionHub {
       case 'search':
         void this.find(message)
         return
+      case 'searchAi':
+        void this.ask(message)
+        return
+      case 'searchCancel':
+        this.aiRuns.cancel(str(message.id))
+        return
       case 'feedbackOpen':
         void this.readCliVersion()
         return
@@ -690,6 +707,7 @@ export class SessionHub {
   dispose(): void {
     this.disposed = true
     clearTimeout(this.searchWarmUp)
+    this.aiRuns.stopAll()
     for (const tab of this.tabs.values()) tab.process?.kill()
     this.tabs.clear()
     this.stats.dispose()
@@ -776,7 +794,59 @@ export class SessionHub {
     }
   }
 
-  private hitMessage(index: SearchIndex, hit: Hit): Message {
+  /** A described search: a model reads the conversations as text and names the messages it means. */
+  private async ask(message: Message): Promise<void> {
+    const id = str(message.id)
+    if (!id) return
+    const runs = this.aiRuns
+    runs.asked(id)
+    const failed = (error: string): void =>
+      this.options.post({ type: 'searchResults', id, hits: [], terms: [], error: shortError(error) })
+    const index = this.searchIndex()
+    let corpus: string
+    try {
+      await index.refresh({ force: true })
+      corpus = index.corpus()
+    } catch (error) {
+      this.options.log(`search: the corpus could not be written: ${String(error)}`)
+      if (!runs.finished(id)) failed('The conversations could not be prepared for the search.')
+      return
+    }
+    // Taken back while the corpus was being written: never started, never paid for.
+    if (runs.isCancelled(id)) {
+      runs.finished(id)
+      return
+    }
+    await aiSearch({
+      executable: this.executable,
+      corpus,
+      query: str(message.query),
+      settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
+      onStarted: (stop) => runs.started(id, stop),
+      onStep: (step) => {
+        if (runs.isCancelled(id)) return
+        // A conversation is named by its title: its id tells nobody anything.
+        const subject = step.kind === 'read' ? index.titleOf(step.subject) : step.subject
+        this.options.post({ type: 'searchProgress', id, kind: step.kind, subject })
+      },
+      onError: (error) => {
+        if (!runs.finished(id)) failed(error)
+      },
+      onResult: (picked) => {
+        if (runs.finished(id)) return
+        // The model names a message, the index says what it is: one it cannot find was invented.
+        const hits = picked.flatMap((hit) => {
+          const found = index.lookup(hit.conversation, hit.uuid)
+          if (!found) return []
+          const { snippet, spans } = snippetAround(found.text, new Map())
+          return [this.hitMessage(index, { message: found, score: 0, snippet, spans }, hit.reason)]
+        })
+        this.options.post({ type: 'searchResults', id, hits, terms: [], total: hits.length })
+      },
+    })
+  }
+
+  private hitMessage(index: SearchIndex, hit: Hit, reason?: string): Message {
     const { message } = hit
     const titleSource = index.titleSourceOf(message.conversation)
     return {
@@ -793,6 +863,7 @@ export class SessionHub {
       text: message.text.slice(0, SEARCH_TEXT_LIMIT),
       truncated: message.text.length > SEARCH_TEXT_LIMIT,
       length: message.text.length,
+      ...(reason ? { reason } : {}),
     }
   }
 

@@ -119,6 +119,44 @@ describe('SessionHub', () => {
     expect(fs.existsSync(path.join(home, 'search', slugFor(project), 'manifest.json'))).toBe(true)
   })
 
+  it('asks a model to search the conversations: steps, its hits, and none it invented', async () => {
+    const folder = path.join(home, 'projects', slugFor(project))
+    writeJsonl(path.join(folder, 'conv-1.jsonl'), [
+      { type: 'user', uuid: 'u1', timestamp: '2026-11-20T10:00:00.000Z', message: { content: 'the frames for the marketplace page' } },
+      { type: 'ai-title', aiTitle: 'Marketplace frames' },
+    ])
+    make({ searchDir: path.join(home, 'search') })
+    hub!.handle({ type: 'searchAi', id: 'ai1', sessionId: 't1', query: 'marketplace' })
+
+    const answer = await waitFor(() => find('searchResults', (m) => m.id === 'ai1'))
+    expect(answer.error).toBeUndefined()
+    expect(answer.hits).toEqual([expect.objectContaining({ conversationId: 'conv-1', uuid: 'u1', title: 'Marketplace frames', reason: 'it says so' })])
+    expect(all('searchProgress').map((m) => [m.kind, m.subject])).toEqual([
+      ['list', ''],
+      ['grep', 'marketplace'],
+      ['read', 'Marketplace frames'],
+    ])
+  })
+
+  it('says why a model search failed, and drops a cancelled one', async () => {
+    make({ searchDir: path.join(home, 'search') })
+    hub!.handle({ type: 'searchAi', id: 'ai2', sessionId: 't1', query: 'refuse' })
+    expect(await waitFor(() => find('searchResults', (m) => m.id === 'ai2'))).toMatchObject({ hits: [], error: 'Not logged in' })
+
+    hub!.handle({ type: 'searchAi', id: 'ai3', sessionId: 't1', query: 'hang' })
+    await waitFor(() => find('searchProgress', (m) => m.id === 'ai3' && m.kind === 'grep'))
+    hub!.handle({ type: 'searchCancel', id: 'ai3' })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(find('searchResults', (m) => m.id === 'ai3')).toBeUndefined()
+
+    // Taken back before the corpus was even written: nothing starts.
+    hub!.handle({ type: 'searchAi', id: 'ai4', sessionId: 't1', query: 'marketplace' })
+    hub!.handle({ type: 'searchCancel', id: 'ai4' })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(find('searchProgress', (m) => m.id === 'ai4')).toBeUndefined()
+    expect(find('searchResults', (m) => m.id === 'ai4')).toBeUndefined()
+  })
+
   it('tells the page when the CLI is missing', async () => {
     make({ executable: path.join(home, 'no-such-claude') }).handle({ type: 'checkAuth' })
     expect(await waitFor(() => find('auth'))).toMatchObject({ installed: false, loggedIn: false })
