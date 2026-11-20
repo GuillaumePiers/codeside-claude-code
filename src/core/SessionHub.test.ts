@@ -67,6 +67,36 @@ describe('SessionHub', () => {
     expect(find('commandHints')).toEqual({ type: 'commandHints', hints: {} })
   })
 
+  it('answers that the usage report is declined, whatever the page asks', async () => {
+    make().handle({ type: 'ready' })
+    await waitFor(() => find('init'))
+    expect(find('usageStats')).toEqual({ type: 'usageStats', consent: 'declined', lastSent: 0 })
+
+    posted = []
+    hub!.handle({ type: 'setUsageStats', granted: true })
+    hub!.handle({ type: 'usageStatsPreview' })
+    expect(find('usageStats')).toEqual({ type: 'usageStats', consent: 'declined', lastSent: 0 })
+    expect(find('usageStatsReport')).toEqual({ type: 'usageStatsReport', text: '' })
+  })
+
+  it('builds the debug report of a tab: versions and the process, none of what was said', async () => {
+    make({ ideName: 'Visual Studio Code', ideVersion: '1.99.0' })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'a secret sentence' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    hub!.handle({ type: 'feedbackOpen' })
+    hub!.handle({ type: 'feedbackReport', sessionId: 't1' })
+
+    const text = String((await waitFor(() => find('feedbackLog')))?.text)
+    expect(text).toContain('Codeside: 9.9.9')
+    expect(text).toContain('Editor: Visual Studio Code 1.99.0')
+    expect(text).toContain('Claude Code CLI: 9.8.7 (Claude Code)')
+    expect(text).toContain('Tab: t1')
+    expect(text).toContain('Conversation: fake-session-1')
+    expect(text).toMatch(/Z started$/m)
+    expect(text).not.toContain('a secret sentence')
+    expect(text).not.toContain('echo:')
+  })
+
   it('tells the page when the CLI is missing', async () => {
     make({ executable: path.join(home, 'no-such-claude') }).handle({ type: 'checkAuth' })
     expect(await waitFor(() => find('auth'))).toMatchObject({ installed: false, loggedIn: false })

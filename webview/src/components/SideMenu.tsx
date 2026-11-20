@@ -478,6 +478,10 @@ const ICONS: Record<string, ReactNode> = {
   ),
 }
 
+/** Codeside: rows whose screen has nothing behind it in the extension yet stay out of the menu. */
+const NOT_PORTED: ReadonlySet<MenuScreen> = new Set<MenuScreen>(['accounts', 'remote', 'voice', 'usageStats'])
+const SHOWN = (screen: MenuScreen): boolean => !NOT_PORTED.has(screen)
+
 /**
  * The menu behind the burger in the header.
  *
@@ -653,31 +657,35 @@ export const SideMenu = ({
                   value={summary.plugins === null ? '' : String(summary.plugins)}
                   onClick={() => onPick('plugins')}
                 />
-                <Row
-                  icon="accounts"
-                  // Tinted like remote below rather than fixed like the rest, and for the same reason: the
-                  // colour answers "is this working" from across the panel, without being read.
-                  iconStyle={TONE_ICON[summary.accounts.tone]}
-                  label={t.menu.rows.accounts.label}
-                  sub={t.menu.rows.accounts.sub}
-                  value={summary.accounts.label}
-                  valueTone={TONE_VALUE[summary.accounts.tone]}
-                  onClick={() => onPick('accounts')}
-                />
+                {SHOWN('accounts') ? (
+                  <Row
+                    icon="accounts"
+                    // Tinted like remote below rather than fixed like the rest, and for the same reason: the
+                    // colour answers "is this working" from across the panel, without being read.
+                    iconStyle={TONE_ICON[summary.accounts.tone]}
+                    label={t.menu.rows.accounts.label}
+                    sub={t.menu.rows.accounts.sub}
+                    value={summary.accounts.label}
+                    valueTone={TONE_VALUE[summary.accounts.tone]}
+                    onClick={() => onPick('accounts')}
+                  />
+                ) : null}
                 {/* A row like the ones above it, not the tinted card it used to be. The card carried a whole
                     sentence about the state and stood three lines tall for it - in a list whose every other
                     entry says its piece in one. What the sentence explained is on the screen behind the row;
                     what is worth knowing without opening it is the state itself, and that fits where the
                     other rows keep their counts. */}
-                <Row
-                  icon="remote"
-                  iconStyle={TONE_ICON[summary.remote.tone]}
-                  label={t.menu.rows.remote.label}
-                  sub={t.menu.rows.remote.sub}
-                  value={summary.remote.label}
-                  valueTone={TONE_VALUE[summary.remote.tone]}
-                  onClick={() => onPick('remote')}
-                />
+                {SHOWN('remote') ? (
+                  <Row
+                    icon="remote"
+                    iconStyle={TONE_ICON[summary.remote.tone]}
+                    label={t.menu.rows.remote.label}
+                    sub={t.menu.rows.remote.sub}
+                    value={summary.remote.label}
+                    valueTone={TONE_VALUE[summary.remote.tone]}
+                    onClick={() => onPick('remote')}
+                  />
+                ) : null}
                 {/* Not a screen of the menu but a tab of the strip: the row opens that tab and the menu
                     closes behind it (see the note on onOpenStatistics). It stands down here with the
                     settings rather than up with the history because it is read now and then, not worked in. */}
@@ -895,14 +903,16 @@ export const SettingsScreen = ({
           value={summary.improvePrompt}
           onClick={() => onPick('improvePrompt')}
         />
-        <Row
-          icon="voice"
-          iconClass={s.rowIconVoice}
-          label={t.settings.rows.voice.label}
-          sub={t.settings.rows.voice.sub}
-          value={summary.voice}
-          onClick={() => onPick('voice')}
-        />
+        {SHOWN('voice') ? (
+          <Row
+            icon="voice"
+            iconClass={s.rowIconVoice}
+            label={t.settings.rows.voice.label}
+            sub={t.settings.rows.voice.sub}
+            value={summary.voice}
+            onClick={() => onPick('voice')}
+          />
+        ) : null}
         {/* Near the end rather than beside the mode: this is the one row here most people never open,
             and the two it stands between are of the same kind - set up once, on the machine where the
             setting up is being done. */}
@@ -924,14 +934,16 @@ export const SettingsScreen = ({
         />
         {/* Last: it is about the plugin rather than about working in it, the way "Feedback" closes
             the root list - and like that row it takes the heart's colour, because both lead to the author. */}
-        <Row
-          icon="usageStats"
-          iconClass={s.rowIconUsage}
-          label={t.settings.rows.usageStats.label}
-          sub={t.settings.rows.usageStats.sub}
-          value={summary.usageStats}
-          onClick={() => onPick('usageStats')}
-        />
+        {SHOWN('usageStats') ? (
+          <Row
+            icon="usageStats"
+            iconClass={s.rowIconUsage}
+            label={t.settings.rows.usageStats.label}
+            sub={t.settings.rows.usageStats.sub}
+            value={summary.usageStats}
+            onClick={() => onPick('usageStats')}
+          />
+        ) : null}
       </div>
     </div>
   )

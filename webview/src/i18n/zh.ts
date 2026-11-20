@@ -254,7 +254,7 @@ export const zh: Dict = {
     },
     tokens: { label: '今日 token', hint: '今天消耗的，所有项目合计' },
     feedback: { label: '反馈按钮', hint: '打开反馈页面的气泡 - 菜单里始终可以打开' },
-    thanks: { label: '爱心', hint: '一颗星、一条评价、向朋友推荐，或打赏一下' },
+    thanks: { label: '爱心', hint: '向朋友推荐' },
   },
 
   history: {
@@ -1056,15 +1056,9 @@ export const zh: Dict = {
   thanks: {
     button: '觉得好用？说声谢谢',
     title: '说声谢谢',
-    star: '在 GitHub 上加星',
-    starSub: '让更多人能找到这个插件',
-    rate: '去插件页面打个分',
-    rateSub: '在 JetBrains Marketplace 写条评价',
     share: '分享给朋友',
     shareSub: '复制一句介绍和链接',
     shareCopied: '已复制 - 想贴哪儿就贴哪儿',
-    tip: '打赏一下',
-    tipSub: '在 Ko-fi 上，一次或按月',
     shareText:
       '推荐一下 Codeside - VSCode 里的 Claude Code 聊天界面',
   },
@@ -1571,21 +1565,17 @@ export const zh: Dict = {
   feedback: {
     button: '想改点什么？',
     lead:
-      '这个插件由我一个人开发，它占用了我 Claude 订阅的很大一部分和大量时间。所以我不再在这里接收需求和问题报告。如果你想改点什么，有两种方式：',
+      'Codeside 在 GitLab 上公开开发。发现了 bug，或者缺少什么功能？请在那里提一个 issue；如果是 bug，请把下面的调试报告复制进去。',
     ways: {
-      tip: {
-        title: '支持并提出需求',
-        body: '在 Ko-fi 上打赏，并在留言里写下你想要什么。我来实现。',
-      },
-      code: {
-        title: '自己动手',
-        body: '代码是公开的：做出修改并提交 pull request。我会审阅，也可能会合并。',
+      issue: {
+        title: '提一个 issue',
+        body: '描述 bug 或你希望的改动。代码同样是开放的，欢迎提交合并请求。',
       },
     },
     thanks: '感谢你使用这个插件',
     report: '这个标签页的调试报告',
     reportNote: (tab) =>
-      `可以附在关于问题的 pull request 里，或者在我需要时发给我。这是完整的报告${tab ? `（标签页 ${tab}）` : ''}，在你的 IDE 里根据插件自己看到的内容生成：版本、对话的结构以及出错的地方 - 不包含对话里的任何文字。文件名以短哈希显示。`,
+      `用于报告 bug 的 issue。这是${tab ? `标签页 ${tab} 的` : ''}完整报告，在你的编辑器中根据 Codeside 自己看到的内容生成：版本、标签页设置，以及 CLI 的启动、退出和错误输出——不含任何对话内容。`,
     building: '正在生成…',
     copy: '复制',
     copied: '已复制',

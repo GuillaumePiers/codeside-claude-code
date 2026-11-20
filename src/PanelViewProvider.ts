@@ -90,6 +90,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
       panelKeys: panelKeyBindings(this.context),
       picturesDir: vscode.Uri.joinPath(this.context.globalStorageUri, 'pasted').fsPath,
       ideName: vscode.env.appName,
+      ideVersion: vscode.version,
       // Settings follow the person across projects, as they did in the JetBrains plugin.
       store: {
         get: () => this.context.globalState.get(SETTINGS_KEY) ?? this.context.globalState.get(OLD_SETTINGS_KEY),

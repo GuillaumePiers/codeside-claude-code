@@ -254,7 +254,7 @@ export const pt: Dict = {
     },
     tokens: { label: 'Tokens de hoje', hint: 'Gastos hoje, em todos os projetos' },
     feedback: { label: 'Botão de feedback', hint: 'O balão que abre a tela de feedback - o menu mantém o próprio acesso' },
-    thanks: { label: 'Coração', hint: 'Uma estrela, uma avaliação, uma palavra a um amigo ou uma gorjeta' },
+    thanks: { label: 'Coração', hint: 'Uma palavra a um amigo' },
   },
 
   history: {
@@ -1062,15 +1062,9 @@ export const pt: Dict = {
   thanks: {
     button: 'Curtindo o plugin? Diga obrigado',
     title: 'DIZER OBRIGADO',
-    star: 'Dar uma estrela no GitHub',
-    starSub: 'Ajuda outras pessoas a encontrarem o plugin',
-    rate: 'Avaliar na página do plugin',
-    rateSub: 'Uma avaliação no JetBrains Marketplace',
     share: 'Compartilhar com amigos',
     shareSub: 'Copia uma linha sobre ele e o link',
     shareCopied: 'Copiado - cole onde quiser',
-    tip: 'Deixar uma gorjeta',
-    tipSub: 'No Ko-fi, uma vez ou todo mês',
     shareText:
       'Dá uma olhada no Codeside - uma interface de chat para o Claude Code no VSCode',
   },
@@ -1579,21 +1573,17 @@ export const pt: Dict = {
   feedback: {
     button: 'Quer mudar alguma coisa?',
     lead:
-      'Eu faço este plugin sozinho, e ele leva boa parte da minha assinatura do Claude e muito do meu tempo. Por isso não recebo mais pedidos nem relatos de bugs por aqui. Se você quer que algo mude, há dois caminhos:',
+      'O Codeside é desenvolvido em aberto no GitLab. Encontrou um bug ou sente falta de algo? Abra uma issue lá; se for um bug, copie nela o relatório de depuração abaixo.',
     ways: {
-      tip: {
-        title: 'Apoie e peça',
-        body: 'Deixe uma gorjeta no Ko-fi e escreva na mensagem o que você gostaria. Eu faço.',
-      },
-      code: {
-        title: 'Faça você mesmo',
-        body: 'O código é aberto: faça a mudança e abra um pull request. Eu reviso e talvez faça o merge.',
+      issue: {
+        title: 'Abrir uma issue',
+        body: 'Descreva o bug ou a mudança que você gostaria. O código também é aberto: merge requests são bem-vindos.',
       },
     },
     thanks: 'Obrigado por usar o plugin',
     report: 'Relatório de depuração desta aba',
     reportNote: (tab) =>
-      `Para um pull request sobre um bug, ou para quando eu pedir. É o relatório inteiro${tab ? ` da aba ${tab}` : ''}, montado aqui, no seu IDE, com o que o próprio plugin viu: versões, a forma da conversa e o que falhou - nenhuma palavra do que foi dito. Nomes de arquivo aparecem como hashes curtos.`,
+      `Para uma issue sobre um bug. Este é o relatório inteiro${tab ? ` da aba ${tab}` : ''}, montado aqui, no seu editor, a partir do que o próprio Codeside viu: versões, ajustes da aba e os inícios, saídas e erros do CLI - nada do que foi dito.`,
     building: 'Montando…',
     copy: 'Copiar',
     copied: 'Copiado',

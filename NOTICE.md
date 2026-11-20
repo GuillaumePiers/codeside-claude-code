@@ -17,9 +17,13 @@ whose copyright and license notices are kept unchanged. The interface in
   native (VSCode).
 - `webview/index.html`, `webview/package.json`: page title and package name.
 - `webview/src/components/Splash.tsx`: Codeside name and mark instead of the original logo.
-- `webview/src/components/SideMenu.tsx`: the original author's advertisement card removed.
-- `webview/src/i18n/*.ts`, `webview/src/stats/poster.ts`: product name and share text; the menu
-  footer keeps the credit "based on Amazing Claude Code GUI by Maksim Zolotoi".
+- `webview/src/components/SideMenu.tsx`: the original author's advertisement card removed; the rows of
+  screens not ported yet (accounts, remote access, voice input, usage statistics) hidden.
+- `webview/src/components/thanksLinks.ts`, `Thanks.tsx`, `Feedback.tsx` and their tests: the original
+  author's GitHub, review and tip pages removed; the feedback screen leads to Codeside's GitLab issues.
+- `webview/src/i18n/*.ts`, `webview/src/stats/poster.ts`: product name and share text; feedback and
+  thanks texts without the author's pages; the menu footer keeps the credit "based on Amazing Claude Code
+  GUI by Maksim Zolotoi".
 - `webview/src/feed/pictureFormats.test.ts`, `webview/src/mobile/projects.test.ts`,
   `webview/src/stats/catalogue.test.ts`: tests that compared the interface with the original Kotlin
   sources removed, since those sources are not part of this project.

@@ -2,39 +2,37 @@ import { LOCALES } from '../i18n'
 import { DICTIONARIES } from '../i18n/all'
 import { describe, expect, it } from 'vitest'
 import { FEEDBACK_WAYS, bareAddress } from './Feedback'
-import { THANKS_LINKS } from './thanksLinks'
+import { ISSUES_URL } from './thanksLinks'
 
-describe('the two ways a change gets in', () => {
-  it('leads the tip to the same page as the heart, and the code to the repository', () => {
-    const urls = Object.fromEntries(FEEDBACK_WAYS.map((way) => [way.id, way.url]))
-
-    expect(urls.tip).toBe(THANKS_LINKS.tip)
-    expect(urls.code).toBe(THANKS_LINKS.github)
+describe('the way a change gets in', () => {
+  it("leads to the project's issue tracker and nowhere else", () => {
+    expect(FEEDBACK_WAYS.map((way) => way.url)).toEqual([ISSUES_URL])
+    expect(ISSUES_URL).toMatch(/^https:\/\/gitlab\.gpierson\.fr\/.+\/-\/issues$/)
   })
 
-  it('puts the tip first - it is the one the plugin lives on', () => {
-    expect(FEEDBACK_WAYS[0]?.id).toBe('tip')
-  })
-
-  /** In every language: a translation that reused one line for both cards would leave two equal cards. */
-  it('says something different on each card in every language', () => {
+  it('says something on the card in every language', () => {
     for (const { id } of LOCALES) {
-      const ways = DICTIONARIES[id].feedback.ways
-      expect(ways.tip.title, id).not.toBe(ways.code.title)
-      expect(ways.tip.body, id).not.toBe(ways.code.body)
+      const way = DICTIONARIES[id].feedback.ways.issue
+      expect(way.title, id).toBeTruthy()
+      expect(way.body, id).toBeTruthy()
+    }
+  })
+
+  it("names none of the original author's pages in any language", () => {
+    for (const { id } of LOCALES) {
+      const text = JSON.stringify(DICTIONARIES[id].feedback)
+      expect(text, id).not.toMatch(/ko-fi|github/i)
     }
   })
 })
 
 describe('the address under a card', () => {
   it('drops the scheme, as a person would read it', () => {
-    expect(bareAddress('https://ko-fi.com/mzpizote')).toBe('ko-fi.com/mzpizote')
+    expect(bareAddress('https://example.com/a/-/issues')).toBe('example.com/a/-/issues')
     expect(bareAddress('http://example.com/a')).toBe('example.com/a')
   })
 
   it('drops a trailing slash and leaves the rest alone', () => {
-    expect(bareAddress('https://github.com/crmapache/amazing-claude-code/')).toBe(
-      'github.com/crmapache/amazing-claude-code',
-    )
+    expect(bareAddress('https://example.com/group/project/')).toBe('example.com/group/project')
   })
 })

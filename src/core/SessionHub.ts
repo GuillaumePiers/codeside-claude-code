@@ -16,6 +16,7 @@ import { ALLOW_BYPASS_FLAG, runCli, supportsFlag } from './CliHelp'
 import { type Entry as ConfigEntry, commandFor, parseCatalog, settingsOf } from './ClaudeConfig'
 import { BUILT_IN_INSTRUCTIONS, improvePrompt } from './Improver'
 import { agentTranscript } from './Agents'
+import { DebugTrail, debugReport } from './Feedback'
 import { type PanelKeyName, panelKeysMessage } from './PanelKeys'
 import {
   SETTING_SOURCES_FLAG,
@@ -78,6 +79,8 @@ export interface HubOptions {
   picturesDir?: string
   /** The editor's name, shown under a shared picture of the statistics. */
   ideName?: string
+  /** The editor's version, for the debug report. */
+  ideVersion?: string
   /**
    * Where this project's open tabs and drafts are kept between restarts (VSCode's workspaceState), so
    * they come back when the project is opened again.
@@ -181,6 +184,8 @@ const stateOf = ({ id, title, conversationId, model, effort, mode, parentId, gro
   ...(parentId ? { parentId, groupId, depth, quote, fork } : {}),
 })
 
+const USAGE_DECLINED = { type: 'usageStats', consent: 'declined', lastSent: 0 } as const
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** The seam put back where a born fork's own part begins: after the line it was cut at. */
@@ -216,6 +221,8 @@ export class SessionHub {
   private modelsAsked = false
   private filesSentAt = 0
   private readonly closed = new ClosedTabs()
+  private readonly trail = new DebugTrail()
+  private cliVersion?: Promise<string>
   /** Tabs whose conversation is being cut: what is queued waits for the answer. */
   private readonly rewinding = new Set<string>()
   private readonly pictures: Pictures
@@ -487,6 +494,19 @@ export class SessionHub {
           typeof message.column === 'number' ? message.column : undefined,
         )
         return
+      // Codeside never sends a usage report: the answer stays "declined" whatever the page says.
+      case 'setUsageStats':
+        this.options.post(USAGE_DECLINED)
+        return
+      case 'usageStatsPreview':
+        this.options.post({ type: 'usageStatsReport', text: '' })
+        return
+      case 'feedbackOpen':
+        void this.readCliVersion()
+        return
+      case 'feedbackReport':
+        void this.sendDebugReport(sessionId)
+        return
       case 'openExternal':
         this.options.editor?.openExternal(str(message.url))
         return
@@ -667,6 +687,7 @@ export class SessionHub {
         improve: { instructions: this.settings.value.improveInstructions ?? '', builtIn: BUILT_IN_INSTRUCTIONS },
       },
       { type: 'auth', ...auth },
+      USAGE_DECLINED,
       this.themeMessage(),
       this.typographyMessage(),
       { type: 'locale', language: this.settings.value.language ?? '', ideLanguage: this.ideLanguage() },
@@ -687,6 +708,43 @@ export class SessionHub {
     void this.sendFiles(true)
     void this.readFlags().then(() => this.sendModeAvailability())
     if (auth.loggedIn) void this.refreshModels()
+  }
+
+  // --- Feedback ------------------------------------------------------------------
+
+  private readCliVersion(): Promise<string> {
+    this.cliVersion ??= runCli(this.executable, ['--version'], this.options.cwd, '', 10_000).then((run) => {
+      if (!run.ok) this.cliVersion = undefined
+      return run.ok ? run.stdout.trim() : ''
+    })
+    return this.cliVersion
+  }
+
+  private async sendDebugReport(sessionId: string): Promise<void> {
+    const tab = this.tabs.get(sessionId)
+    const editor = [this.options.ideName, this.options.ideVersion].filter(Boolean).join(' ')
+    const text = debugReport({
+      extensionVersion: this.options.version,
+      editor,
+      cliVersion: await this.readCliVersion(),
+      generatedAt: new Date(),
+      tab: tab
+        ? {
+            id: tab.id,
+            conversationId: tab.conversationId,
+            model: tab.model,
+            effort: tab.effort,
+            mode: tab.mode,
+            fast: tab.fast,
+            forked: tab.fork !== undefined,
+            status: tab.status,
+            processAlive: tab.process !== undefined,
+            queued: this.queue.of(sessionId).length,
+          }
+        : undefined,
+      trail: this.trail.lines(sessionId),
+    })
+    this.options.post({ type: 'feedbackLog', text })
   }
 
   // --- What the panel needs to know about the CLI and the project -------------------
@@ -1612,6 +1670,7 @@ export class SessionHub {
     if (tab) this.keepClosed(tab)
     tab?.process?.kill()
     this.tabs.delete(sessionId)
+    this.trail.forget(sessionId)
     this.queue.clear(sessionId)
     this.stats.noteSessionClosed(sessionId)
     delete this.drafts[sessionId]
@@ -1622,6 +1681,7 @@ export class SessionHub {
 
   private start(tab: Tab): ClaudeProcess {
     this.options.log(`starting claude for ${tab.id}`)
+    this.trail.note(tab.id, `started${tab.conversationId ? ' (resume)' : ''}`)
     const process = new ClaudeProcess({
       executable: this.executable,
       cwd: this.options.cwd,
@@ -1636,9 +1696,13 @@ export class SessionHub {
       env: fileCheckpointing(this.options.cwd, this.settingSources()) ? { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' } : undefined,
       allowBypass: this.flags.allowBypass,
       onEvent: (event) => this.onEvent(tab, event),
-      onStderr: (text) => this.options.log(`claude stderr (${tab.id}): ${text.trim()}`),
+      onStderr: (text) => {
+        this.options.log(`claude stderr (${tab.id}): ${text.trim()}`)
+        this.trail.note(tab.id, `stderr: ${text.trim()}`)
+      },
       onExit: (code) => {
         this.options.log(`claude exited (${tab.id}) with ${code}`)
+        this.trail.note(tab.id, `exited with ${code}`)
         // A process we replaced on purpose has already been forgotten; only report the live one.
         if (tab.process !== process) return
         tab.process = undefined

@@ -254,7 +254,7 @@ export const es: Dict = {
     },
     tokens: { label: 'Tokens de hoy', hint: 'Gastados hoy, en todos los proyectos' },
     feedback: { label: 'Botón de comentarios', hint: 'La burbuja que abre la pantalla de comentarios - el menú conserva su propio acceso' },
-    thanks: { label: 'Corazón', hint: 'Una estrella, una reseña, una palabra a un amigo o una propina' },
+    thanks: { label: 'Corazón', hint: 'Una palabra a un amigo' },
   },
 
   history: {
@@ -1062,15 +1062,9 @@ export const es: Dict = {
   thanks: {
     button: '¿Te gusta el plugin? Da las gracias',
     title: 'DAR LAS GRACIAS',
-    star: 'Dar una estrella en GitHub',
-    starSub: 'Ayuda a que otros encuentren el plugin',
-    rate: 'Puntuarlo en la página del plugin',
-    rateSub: 'Una reseña en el JetBrains Marketplace',
     share: 'Compartir con amigos',
     shareSub: 'Copia una línea sobre él y el enlace',
     shareCopied: 'Copiado - pégalo donde quieras',
-    tip: 'Dejar una propina',
-    tipSub: 'En Ko-fi, una vez o cada mes',
     shareText:
       'Échale un ojo a Codeside - una interfaz de chat para Claude Code en VSCode',
   },
@@ -1579,21 +1573,17 @@ export const es: Dict = {
   feedback: {
     button: '¿Quieres cambiar algo?',
     lead:
-      'Hago este plugin yo solo, y se lleva una buena parte de mi suscripción de Claude y mucho de mi tiempo. Por eso ya no recibo peticiones ni reportes de fallos aquí. Si quieres que algo cambie, hay dos caminos:',
+      'Codeside se desarrolla en abierto en GitLab. ¿Has encontrado un error o echas algo en falta? Abre una incidencia allí; si es un error, copia en ella el informe de depuración de abajo.',
     ways: {
-      tip: {
-        title: 'Apoya y pide',
-        body: 'Deja una propina en Ko-fi y escribe en el mensaje lo que te gustaría. Yo lo hago.',
-      },
-      code: {
-        title: 'Hazlo tú',
-        body: 'El código está abierto: haz el cambio y abre un pull request. Lo reviso y quizá lo fusione.',
+      issue: {
+        title: 'Abrir una incidencia',
+        body: 'Describe el error o el cambio que te gustaría. El código también es abierto: las merge requests son bienvenidas.',
       },
     },
     thanks: 'Gracias por usar el plugin',
     report: 'Informe de depuración de esta pestaña',
     reportNote: (tab) =>
-      `Para un pull request sobre un fallo, o para cuando te lo pida. Es el informe entero${tab ? ` de la pestaña ${tab}` : ''}, hecho aquí, en tu IDE, con lo que vio el propio plugin: versiones, la forma de la conversación y lo que falló - ni una palabra de lo que se dijo. Los nombres de archivo aparecen como hashes cortos.`,
+      `Para una incidencia sobre un error. Es el informe completo${tab ? ` de la pestaña ${tab}` : ''}, generado aquí, en tu editor, a partir de lo que Codeside vio por sí mismo: versiones, ajustes de la pestaña y los arranques, salidas y errores del CLI - nada de lo que se dijo.`,
     building: 'Construyéndolo…',
     copy: 'Copiar',
     copied: 'Copiado',

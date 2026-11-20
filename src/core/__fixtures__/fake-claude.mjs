@@ -29,6 +29,11 @@ if (args[0] === '--help') {
   process.exit(0)
 }
 
+if (args[0] === '--version') {
+  out('9.8.7 (Claude Code)')
+  process.exit(0)
+}
+
 if (args[0] === 'auth' && args[1] === 'status') {
   out({ loggedIn: true, email: 'someone@example.com' })
   process.exit(0)
