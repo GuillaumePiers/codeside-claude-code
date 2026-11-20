@@ -1,0 +1,294 @@
+#!/usr/bin/env node
+// A stand-in for the `claude` CLI in src/core tests: just enough of its subcommands and of the
+// stream-json conversation for the hub to be driven end to end without the network.
+//
+// FAKE_CLAUDE_ARGS: a file each run's arguments are appended to, one JSON array per line.
+// FAKE_CLAUDE_FAIL: a subcommand ("plugin list", "auth status"...) that exits 1 with a message on stderr.
+import * as fs from 'node:fs'
+import * as readline from 'node:readline'
+
+const args = process.argv.slice(2)
+if (process.env.FAKE_CLAUDE_ARGS) fs.appendFileSync(process.env.FAKE_CLAUDE_ARGS, JSON.stringify(args) + '\n')
+
+// While an event is being written in two halves, every other line waits: the real CLI writes whole lines.
+let held
+const out = (value) => {
+  const line = (typeof value === 'string' ? value : JSON.stringify(value)) + '\n'
+  if (held) held.push(line)
+  else process.stdout.write(line)
+}
+const words = args.filter((arg) => !arg.startsWith('-')).join(' ')
+
+if (process.env.FAKE_CLAUDE_FAIL && words.startsWith(process.env.FAKE_CLAUDE_FAIL)) {
+  process.stderr.write(`fake failure: ${words}\n`)
+  process.exit(1)
+}
+
+if (args[0] === '--help') {
+  out('Usage: claude [options]\n  --setting-sources <sources>  Comma-separated list\n  --allow-dangerously-skip-permissions  Enable bypass\n  --tools <tools...>  Built-in tools')
+  process.exit(0)
+}
+
+if (args[0] === 'auth' && args[1] === 'status') {
+  out({ loggedIn: true, email: 'someone@example.com' })
+  process.exit(0)
+}
+
+if (args[0] === 'plugin' && args[1] === 'list') {
+  out({
+    installed: [
+      { id: 'tidy@market', version: '1.2.0', scope: 'user', enabled: true, installPath: '/tmp/x', projectEnabled: false },
+      { id: 'quiet@market', version: '0.1.0', scope: 'project', enabled: false },
+    ],
+    available: [
+      { pluginId: 'fresh@market', name: 'fresh', description: 'A fresh one.', marketplaceName: 'market', version: '2.0.0' },
+      { pluginId: 'unknown@elsewhere', name: 'unknown', description: '', marketplaceName: 'elsewhere' },
+    ],
+  })
+  process.exit(0)
+}
+
+if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'list') {
+  out([
+    { name: 'market', source: 'github', repo: 'owner/market', installLocation: '/tmp/m' },
+    { name: 'elsewhere', source: 'git', url: 'https://example.com/elsewhere.git' },
+    { name: 'local', source: 'directory', path: '/home/me/local-market' },
+  ])
+  process.exit(0)
+}
+
+if (args[0] === 'mcp' && (args[1] === 'add' || args[1] === 'remove')) {
+  if (args.includes('broken')) {
+    process.stderr.write('No such server: broken\n')
+    process.exit(1)
+  }
+  out(`${args[1] === 'add' ? 'Added' : 'Removed'} MCP server ${args.at(args[1] === 'add' ? -2 : -1)}`)
+  process.exit(0)
+}
+
+// A one-off `-p` run: `/config` and its changes, or a rewrite of a draft.
+if (args[0] === '-p') {
+  let input = ''
+  process.stdin.setEncoding('utf8')
+  process.stdin.on('data', (chunk) => (input += chunk))
+  process.stdin.on('end', () => {
+    const line = input.trim()
+    if (line === '/config') {
+      out('Usage: /config key=value [key=value ...]\n  autoCompact=true|false\n  language=<value>\n  editor=normal|vim\n  brandNew=a|b')
+    } else if (line.startsWith('/config ')) {
+      const [key, value] = line.slice(8).split('=')
+      const names = { autoCompact: 'autoCompactEnabled', editor: 'editorMode' }
+      const file = `${process.env.CLAUDE_CONFIG_DIR}/.claude.json`
+      let config = {}
+      try {
+        config = JSON.parse(fs.readFileSync(file, 'utf8'))
+      } catch {}
+      if (names[key]) config[names[key]] = value === 'true' ? true : value === 'false' ? false : value
+      fs.writeFileSync(file, JSON.stringify(config))
+      out(`Set ${key} to ${value}`)
+    } else if (args.includes('--tools')) {
+      out(`Improved: ${line.split('<<<DRAFT\n')[1]?.split('\nDRAFT>>>')[0] ?? ''} (${args.includes('--system-prompt') ? 'system' : 'bare'})`)
+    }
+    process.exit(0)
+  })
+} else if (args[0] === 'plugin') {
+  out(`✔ Done: ${args.slice(1).join(' ')}`)
+  process.exit(0)
+}
+
+// A `-p` run answers from its stdin handler above and never reaches the conversation below.
+if (args[0] === '-p') await new Promise(() => {})
+
+if (!args.includes('--print')) {
+  process.stderr.write(`fake claude does not know: ${args.join(' ')}\n`)
+  process.exit(2)
+}
+
+// The conversation: one JSON object per line on stdin, events back on stdout. A fork is a new one.
+const session = args.includes('--fork-session') ? 'fake-fork-1' : 'fake-session-1'
+const asides = new Map()
+/** The person's messages so far, by uuid - what a rewind may cut back to. */
+const said = []
+/** Messages the file copies were kept for: they survive a cut of the conversation. */
+const checkpoints = new Set()
+let slowTurn
+let waiting
+const lines = readline.createInterface({ input: process.stdin })
+lines.on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.type === 'control_request') {
+    const subtype = message.request.subtype
+    if (process.env.FAKE_CLAUDE_ARGS) fs.appendFileSync(process.env.FAKE_CLAUDE_ARGS, JSON.stringify(['control', subtype, message.request]) + '\n')
+    if (subtype === 'get_usage') {
+      out({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: message.request_id,
+          response: {
+            rate_limits: { five_hour: { utilization: 42.7, resets_at: '2026-11-20T00:00:00Z' }, seven_day: null },
+            session: { model_usage: { m: { contextWindow: 200000 } } },
+          },
+        },
+      })
+    } else if (subtype === 'rewind_files') {
+      const tracked = process.env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING === '1'
+      const known = checkpoints.has(message.request.user_message_id)
+      const response = !tracked
+        ? { canRewind: false, error: 'File rewinding is not enabled for this session' }
+        : !known
+          ? { canRewind: false, error: 'No file checkpoint found for this message' }
+          : message.request.dry_run
+            ? { canRewind: true, filesChanged: [`${process.cwd()}/src/a.ts`, '/elsewhere/b.ts'], insertions: 3, deletions: 1 }
+            : { canRewind: true }
+      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response } })
+    } else if (subtype === 'rewind_conversation') {
+      const at = said.findIndex((m) => m.uuid === message.request.target_message_uuid)
+      let response
+      if (at < 0) response = { rewound: false, reason: 'target_not_found', error: 'no such message' }
+      else if (slowTurn && !message.request.interrupt_if_running) response = { rewound: false, reason: 'turn_running', error: 'busy' }
+      else {
+        // Stopped and cut in the same breath: no result ever comes for that turn.
+        if (slowTurn) clearTimeout(slowTurn)
+        slowTurn = undefined
+        response = { rewound: true, prefillText: said[at].text }
+        said.splice(at)
+      }
+      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response } })
+    } else if (subtype === 'mcp_status') {
+      out({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: message.request_id,
+          response: {
+            mcpServers: [
+              { name: 'files', status: 'connected', scope: 'project', config: { type: 'stdio', command: 'npx', args: ['files-server', '--root', '.'] } },
+              { name: 'docs', status: 'needs-auth', scope: 'user', config: { type: 'http', url: 'https://docs.example/mcp' }, error: 'Sign in' },
+            ],
+          },
+        },
+      })
+    } else if (subtype === 'mcp_reconnect' || subtype === 'stop_task') {
+      const ok = message.request.serverName !== 'broken' && message.request.task_id !== 'gone'
+      out({ type: 'control_response', response: ok ? { subtype: 'success', request_id: message.request_id, response: {} } : { subtype: 'error', request_id: message.request_id, error: 'not there' } })
+    } else if (subtype === 'mcp_authenticate') {
+      const url = message.request.serverName === 'docs' ? 'https://docs.example/oauth' : ''
+      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { authUrl: url } } })
+    } else if (subtype === 'list_models') {
+      out({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: message.request_id,
+          response: {
+            models: [
+              { value: 'default', resolvedModel: 'claude-x-5', displayName: 'Default', description: 'Best', supportsFastMode: true },
+              { value: 'haiku', resolvedModel: 'claude-haiku-5', displayName: 'Haiku', description: 'Fast', disabled: true },
+            ],
+            safeMode: args.includes('--safe-mode'),
+          },
+        },
+      })
+    } else if (subtype === 'get_context_usage') {
+      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { totalTokens: 1234, maxTokens: 200000 } } })
+    } else if (subtype === 'apply_flag_settings') {
+      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: {} } })
+    } else if (subtype === 'side_question') {
+      const question = message.request.question
+      out({ type: 'system', subtype: 'control_request_progress', request_id: message.request_id, status: 'started' })
+      const answer = () => {
+        asides.delete(message.request_id)
+        out({
+          type: 'control_response',
+          response: question.includes('refuse')
+            ? { subtype: 'error', request_id: message.request_id, error: 'no thanks' }
+            : {
+                subtype: 'success',
+                request_id: message.request_id,
+                response: { response: `aside: ${question} (${message.request.history.length} before)`, synthetic: question.includes('synthetic') },
+              },
+        })
+      }
+      // A slow one waits to be cancelled.
+      if (question.includes('slow')) asides.set(message.request_id, answer)
+      else answer()
+    } else if (subtype === 'set_model') {
+      const ok = message.request.model !== 'refused-model'
+      out({
+        type: 'control_response',
+        response: ok
+          ? { subtype: 'success', request_id: message.request_id, response: {} }
+          : { subtype: 'error', request_id: message.request_id, error: 'no such model' },
+      })
+    }
+    // Anything else (interrupt, set_permission_mode...) goes unanswered, as a silent CLI would.
+    return
+  }
+  if (message.type === 'control_cancel_request') {
+    if (asides.delete(message.request_id)) {
+      out({ type: 'control_response', response: { subtype: 'error', request_id: message.request_id, error: 'Side question cancelled' } })
+    }
+    return
+  }
+  if (message.type === 'control_response') {
+    if (message.response.subtype === 'error') {
+      out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `refused: ${message.response.error}` }] } })
+      out({ type: 'result', subtype: 'success', session_id: session })
+      return
+    }
+    const answer = message.response.response
+    const resume = waiting
+    waiting = undefined
+    resume?.(answer)
+    return
+  }
+  if (message.type !== 'user') return
+
+  const text = message.message.content.map((block) => block.text ?? '').join('\n')
+  said.push({ uuid: message.uuid, text })
+  checkpoints.add(message.uuid)
+  out({ type: 'system', subtype: 'init', session_id: session, model: 'fake-model' })
+  const finish = (reply) => {
+    out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } })
+    out({ type: 'result', subtype: 'success', session_id: session })
+  }
+  if (text.includes('ask permission')) {
+    waiting = (answer) => finish(`permission: ${answer.behavior}${answer.message ? ` (${answer.message})` : ''}`)
+    out({
+      type: 'control_request',
+      request_id: 'perm-1',
+      request: {
+        subtype: 'can_use_tool',
+        tool_name: 'Bash',
+        tool_use_id: 'tool-1',
+        input: { command: 'ls -la' },
+        decision_reason: '\u001b[1mneeds\u001b[0m approval',
+      },
+    })
+    return
+  }
+  if (text.includes('unknown control')) {
+    waiting = undefined
+    out({ type: 'control_request', request_id: 'odd-1', request: { subtype: 'something_new' } })
+    return
+  }
+  if (text.includes('slow turn')) {
+    slowTurn = setTimeout(() => {
+      slowTurn = undefined
+      finish(`slow: ${text}`)
+    }, text.includes('very slow') ? 3000 : 300)
+    return
+  }
+  // Split one event over two writes, as a pipe may.
+  const event = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `echo: ${text}` }] } })
+  held = []
+  process.stdout.write(event.slice(0, 10))
+  setTimeout(() => {
+    process.stdout.write(event.slice(10) + '\n')
+    const waiting = held
+    held = undefined
+    for (const line of waiting) process.stdout.write(line)
+    out({ type: 'result', subtype: 'success', session_id: session })
+  }, 20)
+})

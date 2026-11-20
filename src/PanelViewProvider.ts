@@ -2,13 +2,34 @@ import * as fs from 'node:fs'
 import * as vscode from 'vscode'
 import { type EditorSnapshot, MAX_SELECTION_CHARS } from './core/EditorContext'
 import { SessionHub } from './core/SessionHub'
+import type { PanelKeyName } from './core/PanelKeys'
 
 /**
  * Hosts the original React interface (built into webview/dist) inside a VSCode side panel and
  * connects it to the SessionHub, which runs the `claude` CLI.
  */
+/** The panel's own keys, each a `codeside.<name>` command bound in package.json. */
+export const PANEL_KEYS: PanelKeyName[] = ['nextTab', 'previousTab', 'newTab', 'closeTab', 'reopenTab', 'queue']
+
+/**
+ * The keys as package.json binds them on this platform, for the cheat sheet. What a person rebinds in
+ * their own keybindings.json is not read: the screen's "change them" opens that editor.
+ */
+const panelKeyBindings = (context: vscode.ExtensionContext): Partial<Record<PanelKeyName, string[]>> => {
+  const bindings = ((context.extension.packageJSON as { contributes?: { keybindings?: { command: string; key?: string; mac?: string }[] } })
+    .contributes?.keybindings ?? [])
+  const keys: Partial<Record<PanelKeyName, string[]>> = {}
+  for (const name of PANEL_KEYS) {
+    const binding = bindings.find((b) => b.command === `codeside.${name}`)
+    const key = process.platform === 'darwin' ? (binding?.mac ?? binding?.key) : binding?.key
+    if (key) keys[name] = [key]
+  }
+  return keys
+}
+
 const SETTINGS_KEY = 'codeside.settings'
 const TABS_KEY = 'codeside.tabs'
+const PROJECT_KEY = 'codeside.project'
 /** Keys used while the extension was called CC Panel: read once so nothing set before the rename is lost. */
 const OLD_SETTINGS_KEY = 'ccPanel.settings'
 const OLD_TABS_KEY = 'ccPanel.tabs'
@@ -64,10 +85,19 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
       version: String((this.context.extension.packageJSON as { version?: string }).version ?? ''),
       post: (message) => void view.webview.postMessage(message),
       log: (line) => this.log.appendLine(line),
+      // The statistics are about the person, across projects and windows: one file for the machine.
+      statsFile: vscode.Uri.joinPath(this.context.globalStorageUri, 'statistics.json').fsPath,
+      panelKeys: panelKeyBindings(this.context),
+      picturesDir: vscode.Uri.joinPath(this.context.globalStorageUri, 'pasted').fsPath,
+      ideName: vscode.env.appName,
       // Settings follow the person across projects, as they did in the JetBrains plugin.
       store: {
         get: () => this.context.globalState.get(SETTINGS_KEY) ?? this.context.globalState.get(OLD_SETTINGS_KEY),
         set: (value) => void this.context.globalState.update(SETTINGS_KEY, value),
+      },
+      projectStore: {
+        get: () => this.context.workspaceState.get(PROJECT_KEY),
+        set: (value) => void this.context.workspaceState.update(PROJECT_KEY, value),
       },
       // Open tabs and drafts belong to this project, so they live in the workspace's own state.
       tabStore: {
@@ -116,6 +146,9 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
         openFile: (filePath, line, column) => void this.openFile(filePath, line, column),
         openExternal: (url) => void vscode.env.openExternal(vscode.Uri.parse(url)),
         clipboardWrite: (text) => void vscode.env.clipboard.writeText(text),
+        clipboardRead: () => Promise.resolve(vscode.env.clipboard.readText()),
+        notify: (text) => void vscode.window.showInformationMessage(text),
+        openKeymap: () => void vscode.commands.executeCommand('workbench.action.openGlobalKeybindings', 'codeside.'),
         isAway: () => !view.visible || !vscode.window.state.focused,
         // The extension host cannot play audio, so the page plays the file from its own build folder.
         playSound: (file, volume) => void view.webview.postMessage({ codesideSound: file, volume }),
@@ -158,6 +191,11 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
    * "Send Selection to Codeside": a reference to the selected lines goes into the input field as a chip,
    * `@src/file.ts (L12:5-L18:30)`, so the agent reads the real file around them.
    */
+  /** One of the panel's keys, pressed while the panel has the focus. */
+  panelKey(command: PanelKeyName): void {
+    this.hub?.panelKey(command)
+  }
+
   async sendSelection(): Promise<void> {
     const editor = vscode.window.activeTextEditor
     if (!editor || editor.document.uri.scheme !== 'file') return

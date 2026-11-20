@@ -2,7 +2,7 @@
   "name": "codeside",
   "displayName": "Codeside",
   "description": "A chat GUI for Claude Code. Independent modified version of Amazing Claude Code GUI by Maksim Zolotoi, not the original.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "GuillaumePierson",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
@@ -46,6 +46,30 @@
       {
         "command": "codeside.sendSelection",
         "title": "Send Selection to Codeside"
+      },
+      {
+        "command": "codeside.nextTab",
+        "title": "Codeside: Next Tab"
+      },
+      {
+        "command": "codeside.previousTab",
+        "title": "Codeside: Previous Tab"
+      },
+      {
+        "command": "codeside.newTab",
+        "title": "Codeside: New Tab"
+      },
+      {
+        "command": "codeside.closeTab",
+        "title": "Codeside: Close Tab"
+      },
+      {
+        "command": "codeside.reopenTab",
+        "title": "Codeside: Reopen Closed Tab"
+      },
+      {
+        "command": "codeside.queue",
+        "title": "Codeside: Queue Message"
       }
     ],
     "configuration": {
@@ -65,6 +89,32 @@
           "when": "editorHasSelection",
           "group": "navigation@100"
         }
+      ],
+      "commandPalette": [
+        {
+          "command": "codeside.nextTab",
+          "when": "focusedView == 'codeside.panel'"
+        },
+        {
+          "command": "codeside.previousTab",
+          "when": "focusedView == 'codeside.panel'"
+        },
+        {
+          "command": "codeside.newTab",
+          "when": "focusedView == 'codeside.panel'"
+        },
+        {
+          "command": "codeside.closeTab",
+          "when": "focusedView == 'codeside.panel'"
+        },
+        {
+          "command": "codeside.reopenTab",
+          "when": "focusedView == 'codeside.panel'"
+        },
+        {
+          "command": "codeside.queue",
+          "when": "focusedView == 'codeside.panel'"
+        }
       ]
     },
     "keybindings": [
@@ -73,6 +123,42 @@
         "key": "ctrl+alt+k",
         "mac": "cmd+alt+k",
         "when": "editorTextFocus"
+      },
+      {
+        "command": "codeside.nextTab",
+        "key": "ctrl+pagedown",
+        "mac": "cmd+shift+]",
+        "when": "focusedView == 'codeside.panel'"
+      },
+      {
+        "command": "codeside.previousTab",
+        "key": "ctrl+pageup",
+        "mac": "cmd+shift+[",
+        "when": "focusedView == 'codeside.panel'"
+      },
+      {
+        "command": "codeside.newTab",
+        "key": "ctrl+t",
+        "mac": "cmd+t",
+        "when": "focusedView == 'codeside.panel'"
+      },
+      {
+        "command": "codeside.closeTab",
+        "key": "ctrl+w",
+        "mac": "cmd+w",
+        "when": "focusedView == 'codeside.panel'"
+      },
+      {
+        "command": "codeside.reopenTab",
+        "key": "ctrl+shift+t",
+        "mac": "cmd+shift+t",
+        "when": "focusedView == 'codeside.panel'"
+      },
+      {
+        "command": "codeside.queue",
+        "key": "alt+enter",
+        "mac": "alt+enter",
+        "when": "focusedView == 'codeside.panel'"
       }
     ]
   },
@@ -83,17 +169,19 @@
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
     "package": "pnpm build && vsce package --no-dependencies --baseContentUrl https://gitlab.gpierson.fr/desktop/lookout-claude-code/-/raw/main/ --baseImagesUrl https://gitlab.gpierson.fr/desktop/lookout-claude-code/-/raw/main/",
-    "lint": "eslint src"
+    "lint": "eslint src",
+    "test": "vitest run"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "22.10.2",
     "@types/vscode": "1.95.0",
-    "@vscode/vsce": "3.2.1",
-    "esbuild": "0.24.2",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
     "eslint": "10.15.0",
     "typescript": "5.7.2",
-    "typescript-eslint": "8.73.0"
+    "typescript-eslint": "8.73.0",
+    "vitest": "4.1.12"
   },
   "packageManager": "pnpm@10.28.0"
 }

@@ -1,10 +1,38 @@
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { parseUsage } from './Usage'
 import { AlertThrottle, SOUND_FILES } from './Sounds'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import { ClaudeProcess } from './ClaudeProcess'
-import { conversationFiles, listConversations, readPage, transcriptFile } from './History'
+import { claudeHome, conversationFiles, listConversations, readPage, transcriptFile } from './History'
 import { scanCommands } from './Commands'
+import { Plugins } from './Plugins'
+import { FORK_WHOLE, type ForkOrigin, inheritedUuids, resolveFork, seamEvent } from './Fork'
+import { type QueueEntry, SessionQueue } from './Queue'
+import { runShell } from './Shell'
+import { ALLOW_BYPASS_FLAG, runCli, supportsFlag } from './CliHelp'
+import { type Entry as ConfigEntry, commandFor, parseCatalog, settingsOf } from './ClaudeConfig'
+import { BUILT_IN_INSTRUCTIONS, improvePrompt } from './Improver'
+import { agentTranscript } from './Agents'
+import { type PanelKeyName, panelKeysMessage } from './PanelKeys'
+import {
+  SETTING_SOURCES_FLAG,
+  bypassAllowedBySettings,
+  defaultMode,
+  fileCheckpointing,
+  normalizeSources,
+  repositoryOverrides,
+} from './ClaudeSettings'
+import { listProjectFiles } from './Files'
+import { applyToFile, requestsOf } from './ChangeRevert'
+import { type ClosedChat, ClosedTabs, chatKey, panelKey } from './ClosedTabs'
+import { Pictures, dataUrlOfFile, pictureInTranscript, saveDownload } from './Pictures'
+import { type Code, codeOf, codeOfError, detailOf, forPreview, isUuid, refusalOf, refusalOfError, waitsOnUnread } from './Rewind'
+import { StatsCollector } from './stats/StatsCollector'
+import { StatsLedger } from './stats/StatsLedger'
+import { TranscriptTokens, millions } from './stats/TranscriptTokens'
 import { type EditorSnapshot, descriptor, reminder } from './EditorContext'
 import { Settings, type SettingsStore } from './Settings'
 import {
@@ -37,6 +65,20 @@ export interface HubOptions {
   /** Where settings are kept between restarts; in memory only when absent. */
   store?: SettingsStore
   /**
+   * This project's own settings (VSCode's workspaceState): which of Claude Code's settings layers its
+   * conversations load. The project's rather than the machine's: "this repository sets a gateway I do
+   * not want" is a fact about the repository.
+   */
+  projectStore?: { get(): ProjectSettings | undefined; set(value: ProjectSettings): void }
+  /** Where the statistics are kept for the whole machine (a JSON file); in memory only when absent. */
+  statsFile?: string
+  /** The panel's keys as VSCode binds them, by command, for the cheat sheet and the hints. */
+  panelKeys?: Partial<Record<PanelKeyName, string[]>>
+  /** Where pasted files and pictures opened from a chip are kept; the system's temp folder when absent. */
+  picturesDir?: string
+  /** The editor's name, shown under a shared picture of the statistics. */
+  ideName?: string
+  /**
    * Where this project's open tabs and drafts are kept between restarts (VSCode's workspaceState), so
    * they come back when the project is opened again.
    */
@@ -59,6 +101,12 @@ export interface HubOptions {
     trash: (paths: string[]) => Promise<void>
     /** Writes unsaved files to disk, so the agent reads what is on screen. */
     saveAll: () => Promise<void>
+    /** The system clipboard's text. */
+    clipboardRead?: () => Promise<string>
+    /** A short notice in the editor's own corner. */
+    notify?: (text: string) => void
+    /** The keyboard shortcuts editor, filtered down to the panel's own keys. */
+    openKeymap?: () => void
     openFile: (filePath: string, line?: number, column?: number) => void
     openExternal: (url: string) => void
     clipboardWrite: (text: string) => void
@@ -73,22 +121,76 @@ type Message = Record<string, unknown> & { type?: string }
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 
-export interface SavedTabs {
-  tabs: { id: string; title: string; conversationId?: string; model: string; effort: string; mode: string }[]
-  activeTab: string
-  drafts: Record<string, unknown>
+export interface ProjectSettings {
+  settingSources?: string
 }
 
-interface Tab {
+/** What a tab keeps between restarts. */
+interface TabState {
   id: string
   title: string
   conversationId?: string
-  process?: ClaudeProcess
-  status: 'idle' | 'running'
   model: string
   effort: string
   mode: string
+  /** The tab it was forked from; absent for a root tab. */
+  parentId?: string
+  /** The root of the chain: forks and forks of forks share it. */
+  groupId?: string
+  depth?: number
+  quote?: string
+  /** Where the fork comes from, fixed when it was made (see Fork.ts). */
+  fork?: ForkOrigin
+  /** Fast mode asked for this conversation alone. */
+  fast?: boolean
 }
+
+export interface SavedTabs {
+  tabs: TabState[]
+  activeTab: string
+  drafts: Record<string, unknown>
+  /** The tabs that can be opened again (see ClosedTabs.ts). */
+  closed?: ClosedChat[]
+}
+
+/** A rewind refused by the CLI with a message still unread in the turn is tried again after the turn is stopped. */
+const CUT_ATTEMPTS = 3
+const CUT_RETRY_MS = 500
+const REWIND_TIMEOUT_MS = 30_000
+
+interface Tab extends TabState {
+  process?: ClaudeProcess
+  status: 'idle' | 'running'
+}
+
+/** How long a side question (`/btw`) is waited for: a call to the model over the whole conversation. */
+const SIDE_QUESTION_TIMEOUT_MS = 660_000
+/** The earlier exchanges of a `/btw` thread passed on, and how long each may be. */
+const SIDE_HISTORY_KEPT = 10
+const SIDE_TEXT_LIMIT = 20_000
+
+/** What a tab keeps between restarts, out of the live tab. */
+const stateOf = ({ id, title, conversationId, model, effort, mode, parentId, groupId, depth, quote, fork, fast }: Tab): TabState => ({
+  id,
+  title,
+  conversationId,
+  model,
+  effort,
+  mode,
+  ...(fast ? { fast } : {}),
+  ...(parentId ? { parentId, groupId, depth, quote, fork } : {}),
+})
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** The seam put back where a born fork's own part begins: after the line it was cut at. */
+const withSeam = (events: Record<string, unknown>[], fork: ForkOrigin): Record<string, unknown>[] => {
+  if (!fork.at) return [seamEvent(fork), ...events]
+  const at = events.findIndex((event) => event.uuid === fork.at)
+  return at < 0 ? events : [...events.slice(0, at + 1), seamEvent(fork), ...events.slice(at + 1)]
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export class SessionHub {
   private readonly tabs = new Map<string, Tab>()
@@ -101,10 +203,49 @@ export class SessionHub {
   private readonly settings: Settings
   private executable: string
   private drafts: Record<string, unknown> = {}
+  private readonly plugins: Plugins
+  private readonly ledger: StatsLedger
+  private readonly tokens: TranscriptTokens
+  private readonly stats: StatsCollector
+  private readonly queue = new SessionQueue()
+  /** Side questions still out, by the page's id: the tab and the control request answering it. */
+  private readonly asides = new Map<string, { tab: Tab; requestId: string }>()
+  /** Launch flags the installed CLI knows, read from its --help when the page opens. */
+  private flags = { settingSources: false, allowBypass: false }
+  /** Asked once; a miss lets the next sign-in check ask again. */
+  private modelsAsked = false
+  private filesSentAt = 0
+  private readonly closed = new ClosedTabs()
+  /** Tabs whose conversation is being cut: what is queued waits for the answer. */
+  private readonly rewinding = new Set<string>()
+  private readonly pictures: Pictures
+  /** Claude Code's `/config` catalogue, read from the CLI once per executable. */
+  private configCatalog: { executable: string; entries: ConfigEntry[] } | undefined
+  private configChanging = false
+  /** Tabs whose process has to be raised again once its turn ends (an MCP server added or removed). */
+  private readonly restartPending = new Set<string>()
+  private disposed = false
 
   constructor(private readonly options: HubOptions) {
     this.settings = new Settings(options.store)
     this.executable = options.executable
+    this.ledger = new StatsLedger(options.statsFile, options.log)
+    this.tokens = new TranscriptTokens(this.ledger, () => path.join(claudeHome(), 'projects'))
+    this.stats = new StatsCollector({
+      ledger: this.ledger,
+      tokens: this.tokens,
+      cwd: options.cwd,
+      ide: options.ideName ?? 'VS Code',
+      transcriptFile: (id) => transcriptFile(options.cwd, id),
+    })
+    this.plugins = new Plugins({
+      executable: () => this.executable,
+      cwd: options.cwd,
+      post: options.post,
+      log: options.log,
+      onInstalled: (enabled) => this.stats.notePlugins(enabled),
+    })
+    this.pictures = new Pictures(options.picturesDir ?? path.join(os.tmpdir(), 'codeside-pasted'))
     this.restoreTabs()
   }
 
@@ -113,9 +254,10 @@ export class SessionHub {
    * each conversation starts its CLI again on its next message, with --resume.
    */
   private restoreTabs(): void {
-    if (this.settings.value.restoreTabs === false) return
     const saved = this.options.tabStore?.get()
     if (!saved) return
+    this.closed.load(saved.closed ?? [])
+    if (this.settings.value.restoreTabs === false) return
     for (const tab of saved.tabs) {
       this.tabs.set(tab.id, { ...tab, status: 'idle' })
     }
@@ -126,16 +268,10 @@ export class SessionHub {
   /** Written on every change, so a crash loses nothing either. */
   private saveTabs(): void {
     this.options.tabStore?.set({
-      tabs: [...this.tabs.values()].map(({ id, title, conversationId, model, effort, mode }) => ({
-        id,
-        title,
-        conversationId,
-        model,
-        effort,
-        mode,
-      })),
+      tabs: [...this.tabs.values()].map(stateOf),
       activeTab: this.activeTab,
       drafts: this.drafts,
+      closed: this.closed.chats(),
     })
   }
 
@@ -165,9 +301,33 @@ export class SessionHub {
         this.prompt(sessionId, message)
         return
       case 'newSession':
-        this.tab(sessionId).title = str(message.title)
-        this.options.post(this.sessionsMessage())
+        this.open(sessionId, message)
         return
+      case 'queuePrompt':
+        this.enqueue(sessionId, message)
+        return
+      case 'unqueuePrompt':
+        this.queue.remove(sessionId, str(message.id))
+        this.options.post(this.queue.message(sessionId))
+        return
+      case 'takeQueued':
+        this.takeQueued(sessionId, str(message.id))
+        return
+      case 'reorderQueue':
+        this.queue.reorder(sessionId, Array.isArray(message.ids) ? message.ids.map(String) : [])
+        this.options.post(this.queue.message(sessionId))
+        return
+      case 'bash':
+        void this.bash(sessionId, str(message.id), str(message.command))
+        return
+      case 'sideQuestion':
+        void this.sideQuestion(sessionId, str(message.id), str(message.question), message.history)
+        return
+      case 'sideQuestionCancel': {
+        const aside = this.asides.get(str(message.id))
+        if (aside) aside.tab.process?.cancel(aside.requestId)
+        return
+      }
       case 'renameSession':
       case 'nameSession':
         this.tab(sessionId).title = str(message.title)
@@ -242,12 +402,28 @@ export class SessionHub {
         return
       case 'setDefaultMode':
         this.settings.update({ mode: str(message.mode) })
+        this.options.post(this.newTabDefaults())
         return
+      // The pins for every tab after this one; a pick in a tab's chip is `setModel`/`setEffort`.
       case 'setDefaultModel':
-        this.settings.update({ model: str(message.model) })
+        this.settings.update({ newTabModel: str(message.model) })
+        this.options.post(this.newTabDefaults())
         return
       case 'setDefaultEffort':
-        this.settings.update({ effort: str(message.effort) })
+        this.settings.update({ newTabEffort: str(message.effort) })
+        this.options.post(this.newTabDefaults())
+        return
+      case 'setFastMode':
+        this.setFastMode(sessionId, message.on === true)
+        return
+      case 'askSettingSources':
+        void this.sendSettingSources(true)
+        return
+      case 'setSettingSources':
+        this.options.projectStore?.set({ ...this.options.projectStore.get(), settingSources: normalizeSources(str(message.value)) })
+        void this.sendSettingSources(false)
+        void this.sendModeAvailability()
+        this.options.post(this.newTabDefaults())
         return
       case 'setComposerLayout':
         this.settings.update({ composerLayout: str(message.layout) })
@@ -314,18 +490,132 @@ export class SessionHub {
       case 'openExternal':
         this.options.editor?.openExternal(str(message.url))
         return
+      case 'rewindPreview':
+        void this.previewRewind(sessionId, str(message.uuid))
+        return
+      case 'rewind':
+        void this.rewind(sessionId, str(message.uuid), str(message.lastSeen), message.conversation === true, message.files === true)
+        return
+      case 'revertChanges':
+        void this.revertChanges(sessionId, str(message.id), message.files, message.restore === true)
+        return
+      case 'reorderGroups':
+        this.reorderGroups(str(message.groupId), str(message.beforeGroupId) || undefined)
+        return
+      case 'reorderTabs':
+        this.reorderTabs(sessionId, str(message.beforeSessionId) || undefined)
+        return
+      case 'reopenTab':
+        this.reopenTab(Array.isArray(message.open) ? message.open.map(String) : [], str(message.key) || undefined)
+        return
+      case 'panelTabClosed':
+        if (str(message.id)) {
+          this.closed.push({ kind: 'panel', key: panelKey(str(message.id)), id: str(message.id), title: str(message.title).slice(0, 200), place: message.place, closedAt: Date.now() })
+          this.options.post(this.closed.message())
+        }
+        return
+      case 'mcpList':
+        void this.mcpList(sessionId, message.ifRunning === true)
+        return
+      case 'mcpReconnect':
+        void this.mcpReconnect(sessionId, str(message.name))
+        return
+      case 'mcpAuthenticate':
+        void this.mcpAuthenticate(sessionId, str(message.name))
+        return
+      case 'mcpAdd':
+      case 'mcpRemove':
+        void this.mcpEdit(sessionId, message)
+        return
+      case 'askClaudeConfig':
+        void this.sendClaudeConfig()
+        return
+      case 'setClaudeConfig':
+        void this.setClaudeConfig(str(message.key), str(message.value))
+        return
+      case 'sessionInfo': {
+        const conversationId = this.tabs.get(sessionId)?.conversationId
+        this.options.post({ type: 'sessionInfo', sessionId, ...(conversationId ? { conversationId } : {}) })
+        return
+      }
+      case 'improvePrompt':
+        void this.improve(sessionId, message)
+        return
+      case 'setImproveInstructions':
+        this.settings.update({ improveInstructions: str(message.text).slice(0, 20_000) })
+        return
+      case 'openKeymap':
+        this.options.editor?.openKeymap?.()
+        return
+      case 'agentTranscript':
+        this.options.post({
+          type: 'agentTranscript',
+          sessionId,
+          agentId: str(message.agentId),
+          ...agentTranscript(this.options.cwd, this.tabs.get(sessionId)?.conversationId, str(message.agentId)),
+        })
+        return
+      case 'stopTask':
+        void this.stopTask(sessionId, str(message.taskId))
+        return
+      case 'clipboardRead':
+        void this.clipboardRead(str(message.id))
+        return
+      case 'savePastedFile': {
+        const file = this.pictures.savePasted(str(message.name), str(message.mediaType), str(message.data))
+        if (file) this.options.post({ type: 'pastedFile', id: str(message.id), path: file })
+        return
+      }
+      case 'previewImage':
+        this.previewImage(str(message.id), message.place)
+        return
+      case 'openPicture':
+        this.openPicture(str(message.id), message.place)
+        return
+      case 'saveImage':
+        this.saveImage(str(message.name), str(message.data))
+        return
       case 'clipboardWrite':
         this.options.editor?.clipboardWrite(str(message.text))
         return
-      // Pointer shape and usage counters only matter to the JetBrains browser; nothing to do here.
+      // The pointer's shape only matters to the JetBrains browser; nothing to do here.
       case 'cursor':
+        return
       case 'stat':
+        this.stats.noteClientEvent(message)
+        return
+      case 'statistics':
+        this.options.post(this.stats.payload())
         return
       case 'sound':
         this.playSound(message)
         return
       case 'trace':
         this.options.log(`page: ${String(message.message)}`)
+        return
+      case 'pluginList':
+        void this.plugins.list()
+        return
+      case 'marketplaceList':
+        void this.plugins.marketplaces()
+        return
+      case 'pluginInstall':
+        void this.plugins.pluginAction('install', str(message.plugin))
+        return
+      case 'pluginUninstall':
+        void this.plugins.pluginAction('uninstall', str(message.plugin))
+        return
+      case 'pluginEnable':
+        void this.plugins.pluginAction('enable', str(message.plugin))
+        return
+      case 'pluginDisable':
+        void this.plugins.pluginAction('disable', str(message.plugin))
+        return
+      case 'marketplaceAdd':
+        void this.plugins.marketplaceAction('add', str(message.source))
+        return
+      case 'marketplaceRemove':
+        void this.plugins.marketplaceAction('remove', str(message.name))
         return
       default:
         this.options.log(`not handled yet: ${JSON.stringify(message).slice(0, 300)}`)
@@ -348,9 +638,17 @@ export class SessionHub {
     }
   }
 
+  /** One of the panel's keys pressed in VSCode (see the codeside.* commands): the page knows what it means. */
+  panelKey(command: PanelKeyName): void {
+    this.options.post({ type: 'panelKey', command })
+  }
+
   dispose(): void {
+    this.disposed = true
     for (const tab of this.tabs.values()) tab.process?.kill()
     this.tabs.clear()
+    this.stats.dispose()
+    this.ledger.dispose()
   }
 
   // --- The page asks ------------------------------------------------------------
@@ -365,6 +663,8 @@ export class SessionHub {
         pluginVersion: this.options.version,
         preferences: this.preferencesMessage(),
         ...(this.settings.value.sounds ? { sounds: this.settings.value.sounds } : {}),
+        settingSources: this.settingSources(),
+        improve: { instructions: this.settings.value.improveInstructions ?? '', builtIn: BUILT_IN_INSTRUCTIONS },
       },
       { type: 'auth', ...auth },
       this.themeMessage(),
@@ -375,11 +675,150 @@ export class SessionHub {
       this.sessionsMessage(),
       { type: 'activeTab', sessionId: this.activeTab },
       { type: 'drafts', drafts: this.drafts },
+      this.closed.message(),
+      ...(this.options.panelKeys ? [panelKeysMessage(this.options.panelKeys, process.platform === 'darwin')] : []),
       ...[...this.tabs.values()].map((tab) => ({ type: 'sessionTitle', sessionId: tab.id, title: tab.title })),
     ])
     this.replayTabs()
     this.sendCommandHints()
     void this.sendProject()
+    this.options.post(this.newTabDefaults())
+    for (const tab of this.tabs.values()) if (tab.fast) this.options.post({ type: 'fastMode', sessionId: tab.id, on: true })
+    void this.sendFiles(true)
+    void this.readFlags().then(() => this.sendModeAvailability())
+    if (auth.loggedIn) void this.refreshModels()
+  }
+
+  // --- What the panel needs to know about the CLI and the project -------------------
+
+  private settingSources(): string {
+    return normalizeSources(this.options.projectStore?.get()?.settingSources ?? '')
+  }
+
+  /** The mode a tab starts in: the one chosen for new tabs, otherwise the settings' `defaultMode`. */
+  private startingMode(): string {
+    return this.settings.value.mode || defaultMode(this.options.cwd, this.settingSources())
+  }
+
+  private async readFlags(): Promise<void> {
+    const [settingSources, allowBypass] = await Promise.all([
+      supportsFlag(this.executable, SETTING_SOURCES_FLAG),
+      supportsFlag(this.executable, ALLOW_BYPASS_FLAG),
+    ])
+    this.flags = { settingSources, allowBypass }
+  }
+
+  /** Whether "no questions" may be switched into: the CLI has to allow the switch, and no settings file forbid it. */
+  private async sendModeAvailability(): Promise<void> {
+    await this.readFlags()
+    this.options.post({
+      type: 'modeAvailability',
+      bypassPermissions: this.flags.allowBypass && bypassAllowedBySettings(this.options.cwd, this.settingSources()),
+    })
+  }
+
+  /** The settings-sources screen: the choice, what the repository would set (names only), and - asked - whether the CLI knows the flag. */
+  private async sendSettingSources(withCapability: boolean): Promise<void> {
+    if (withCapability) await this.readFlags()
+    this.options.post({
+      type: 'settingSources',
+      value: this.settingSources(),
+      repository: repositoryOverrides(this.options.cwd),
+      ...(withCapability ? { supported: this.flags.settingSources } : {}),
+    })
+  }
+
+  private newTabDefaults(): Record<string, unknown> {
+    const v = this.settings.value
+    const starting = this.settings.starting
+    return {
+      type: 'newTabDefaults',
+      model: v.newTabModel,
+      effort: v.newTabEffort,
+      mode: this.startingMode(),
+      startingModel: starting.model,
+      startingEffort: starting.effort,
+      unpinnedModel: v.model,
+      unpinnedEffort: v.effort,
+    }
+  }
+
+  /**
+   * The model catalogue as `/model` shows it - decided by the account, the provider and the organization,
+   * so asked of the CLI rather than kept here. A live conversation is asked if there is one, otherwise a
+   * one-off process (see ClaudeProcess.ping).
+   */
+  private async refreshModels(): Promise<void> {
+    if (this.modelsAsked) return
+    this.modelsAsked = true
+    const live = [...this.tabs.values()].find((tab) => tab.process)?.process
+    let answer: Record<string, unknown> | undefined
+    if (live) {
+      answer = await live.control('list_models')
+    } else {
+      const ping = new ClaudeProcess({
+        executable: this.executable,
+        cwd: this.options.cwd,
+        ping: true,
+        onEvent: (event) => {
+          if (event.type === 'control_response') ping.handleControlResponse(event)
+        },
+        onStderr: () => {},
+        onExit: () => {},
+      })
+      answer = await ping.control('list_models')
+      ping.kill()
+    }
+    const models = Array.isArray(answer?.models) ? (answer.models as Message[]) : undefined
+    if (!models) {
+      this.modelsAsked = false
+      this.options.log('model catalogue unavailable')
+      return
+    }
+    this.options.post({
+      type: 'models',
+      account: '',
+      models: models
+        .filter((model) => str(model.value))
+        .map((model) => ({
+          value: str(model.value),
+          label: str(model.displayName),
+          description: str(model.description),
+          resolved: str(model.resolvedModel),
+          ...(typeof model.disabled === 'boolean' ? { disabled: model.disabled } : {}),
+          ...(model.supportsFastMode === true ? { fast: true } : {}),
+        })),
+    })
+  }
+
+  /** How much of the conversation's context window is taken, as the CLI counts it (the `/context` figure). */
+  private async refreshContext(tab: Tab): Promise<void> {
+    const usage = await tab.process?.control('get_context_usage')
+    const used = Number(usage?.totalTokens)
+    const max = Number(usage?.maxTokens)
+    if (!Number.isFinite(used) || !Number.isFinite(max) || max <= 0) return
+    this.options.post({ type: 'context', sessionId: tab.id, used, max })
+  }
+
+  /** The project's files for "@" - again after turns, since the agent creates files, but not more than twice a minute. */
+  private async sendFiles(force = false): Promise<void> {
+    const now = Date.now()
+    if (!force && now - this.filesSentAt < 30_000) return
+    this.filesSentAt = now
+    try {
+      this.options.post({ type: 'files', files: await listProjectFiles(this.options.cwd) })
+    } catch (error) {
+      this.options.log(`the file list could not be read: ${String(error)}`)
+    }
+  }
+
+  /** Fast mode for this conversation alone: no setting is written, and no next tab starts with it. */
+  private setFastMode(sessionId: string, on: boolean): void {
+    const tab = this.tab(sessionId)
+    tab.fast = on
+    void tab.process?.control('apply_flag_settings', { settings: { fastMode: on } })
+    this.options.post({ type: 'fastMode', sessionId, on })
+    this.saveTabs()
   }
 
   /** The slash commands on disk, for the suggestions under `/` before a conversation has named its own. */
@@ -402,43 +841,132 @@ export class SessionHub {
   private replayTabs(): void {
     for (const tab of this.tabs.values()) {
       const sessionId = tab.id
+      if (!tab.conversationId && tab.fork) {
+        this.replayFork(tab)
+        continue
+      }
       const file = tab.conversationId ? transcriptFile(this.options.cwd, tab.conversationId) : undefined
       if (!file) continue
       const page = readPage(file)
+      const events = tab.fork ? withSeam(page.events, tab.fork) : page.events
       this.options.post([
         { type: 'conversation', sessionId, conversationId: tab.conversationId },
         ...(tab.model ? [{ type: 'model', sessionId, model: tab.model, applied: true, born: true }] : []),
         { type: 'restoreStarted', sessionId, from: 0 },
-        ...page.events.map((event) => ({ type: 'agent', sessionId, event, replay: true })),
-        { type: 'restoreFinished', sessionId, upTo: page.events.length },
+        ...events.map((event) => ({ type: 'agent', sessionId, event, replay: true })),
+        { type: 'restoreFinished', sessionId, upTo: events.length },
         { type: 'replayFinished', sessionId, ...(page.cursor ? { cursor: page.cursor } : {}) },
       ])
     }
   }
 
-  private prompt(sessionId: string, message: Message): void {
+  /**
+   * A tab opened by the page; a fork when it names a parent. The fork's end is fixed now (see Fork.ts),
+   * and what it inherits is played into its feed at once, under the seam that marks where its own part
+   * begins. Its process comes up with its first message.
+   */
+  private open(sessionId: string, message: Message): void {
     const tab = this.tab(sessionId)
-    const text = typeof message.text === 'string' ? message.text : ''
-    const images = Array.isArray(message.images) ? (message.images as { mediaType: string; data: string }[]) : []
-    const id = typeof message.id === 'string' ? message.id : `p-${Date.now()}`
-    const uuid = typeof message.uuid === 'string' ? message.uuid : undefined
+    tab.title = str(message.title)
+    const parentId = str(message.parentId)
+    const parent = parentId ? this.tabs.get(parentId) : undefined
+    if (parentId) {
+      tab.parentId = parentId
+      tab.groupId = parent?.groupId ?? parentId
+      tab.depth = (parent?.depth ?? 0) + 1
+      tab.quote = str(message.quote) || undefined
+      // Field by field: what the request names, otherwise the parent's - a fork is the same conversation.
+      tab.model = str(message.model) || parent?.model || tab.model
+      tab.effort = str(message.effort) || parent?.effort || tab.effort
+      tab.mode = str(message.mode) || parent?.mode || tab.mode
+      tab.fast = parent?.fast
+      this.stats.noteSessionOpened(sessionId, parentId, tab.groupId, tab.depth)
+    }
+    this.options.post(this.sessionsMessage())
+    if (!parent?.conversationId) return
 
+    const file = transcriptFile(this.options.cwd, parent.conversationId)
+    const { origin, missed } = resolveFork(file, parent.conversationId, parent.title, str(message.before) || undefined)
+    tab.fork = origin
+    this.saveTabs()
+    this.replayFork(tab)
+    if (missed) this.options.post({ type: 'error', sessionId, message: FORK_WHOLE })
+    // "In a new tab" with the code too: the parent's files go back to before the message.
+    if (message.code === true && isUuid(message.before)) void this.rewind(parentId, message.before, '', false, true, true)
+  }
+
+  /** What a fork not yet started inherits, played into its feed, and the seam under it. */
+  private replayFork(tab: Tab): void {
+    const fork = tab.fork
+    if (!fork) return
+    const file = transcriptFile(this.options.cwd, fork.source)
+    const kept = file ? inheritedUuids(file, fork.at) : new Set<string>()
+    const inherited = file ? readPage(file, undefined, Number.MAX_SAFE_INTEGER).events.filter((event) => kept.has(str(event.uuid))) : []
+    const events = [...inherited.slice(-200), seamEvent(fork)]
+    this.options.post([
+      ...(tab.model ? [{ type: 'model', sessionId: tab.id, model: tab.model, applied: true, born: true }] : []),
+      { type: 'restoreStarted', sessionId: tab.id, from: 0 },
+      ...events.map((event) => ({ type: 'agent', sessionId: tab.id, event, replay: true })),
+      { type: 'restoreFinished', sessionId: tab.id, upTo: events.length },
+      { type: 'replayFinished', sessionId: tab.id },
+    ])
+  }
+
+  /** A message as the page sends it, read once: what goes into the queue or straight to the agent. */
+  private entryOf(message: Message): QueueEntry & { uuid?: string } {
+    const text = str(message.text)
     // What the editor shows at the moment of sending travels along, unless this is a slash command:
     // that is an order to the conversation, and the terminal adds nothing to one either.
     const seen = message.editor === true && !text.trimStart().startsWith('/') ? this.options.editor?.snapshot() : undefined
+    return {
+      id: str(message.id) || `p-${Date.now()}`,
+      text,
+      images: Array.isArray(message.images) ? (message.images as { mediaType: string; data: string }[]) : [],
+      tokens: message.tokens,
+      quotes: Array.isArray(message.quotes) ? message.quotes.map(String) : undefined,
+      ...(seen ? { context: reminder(seen), editor: descriptor(seen) } : {}),
+      ...(typeof message.uuid === 'string' ? { uuid: message.uuid } : {}),
+    }
+  }
+
+  /**
+   * A message from the page. A slash command while a turn runs waits for it to end: sent mid-turn the
+   * CLI hands the agent the bare text rather than running the command.
+   */
+  private prompt(sessionId: string, message: Message): void {
+    const tab = this.tab(sessionId)
+    const entry = this.entryOf(message)
+    if (!entry.text.trim() && entry.images.length === 0) return
+    if (tab.status === 'running' && entry.text.trimStart().startsWith('/')) {
+      this.queue.add(sessionId, entry)
+      this.options.post(this.queue.message(sessionId))
+      return
+    }
+    this.deliver(tab, entry)
+  }
+
+  /** The message into the process, with nothing decided about it any more: the queue sends through here too. */
+  private deliver(tab: Tab, entry: QueueEntry & { uuid?: string }): void {
+    const sessionId = tab.id
+    // The name the message goes into the conversation under, and the one a rewind finds it by.
+    const uuid = entry.uuid && UUID.test(entry.uuid) ? entry.uuid : randomUUID()
+    // Said into a running turn: the CLI files it between the turn's steps.
+    const steering = tab.status === 'running'
 
     // The page draws the message from this echo, so it is sent back before the agent answers.
     this.options.post({
       type: 'promptEcho',
       sessionId,
-      id,
+      id: entry.id,
       uuid,
-      text,
-      tokens: message.tokens,
-      quotes: message.quotes,
-      ...(seen ? { editor: descriptor(seen) } : {}),
+      text: entry.text,
+      tokens: entry.tokens,
+      quotes: entry.quotes,
+      ...(steering ? { steering: true } : {}),
+      ...(entry.editor ? { editor: entry.editor } : {}),
     })
-    this.options.post({ type: 'promptReceived', sessionId, id })
+    this.options.post({ type: 'promptReceived', sessionId, id: entry.id })
+    this.stats.notePrompt(sessionId, entry.text, entry.images.length)
     this.setStatus(tab, 'running')
 
     // Unsaved files are written first, so the agent reads what is on screen (see editor-sync in the original).
@@ -447,11 +975,589 @@ export class SessionHub {
       .catch((error) => this.options.log(`could not save files before the turn: ${String(error)}`))
       .then(() => {
         const process = tab.process ?? this.start(tab)
-        if (!process.sendPrompt(text, images, uuid, seen ? reminder(seen) : undefined)) {
+        if (!process.sendPrompt(entry.text, entry.images, uuid, entry.context)) {
           this.options.post({ type: 'error', sessionId, message: 'The message could not be sent to claude.' })
           this.setStatus(tab, 'idle')
         }
       })
+  }
+
+  // --- The queue ------------------------------------------------------------------
+
+  /** A message to be said when the agent comes free; at once when it already is. */
+  private enqueue(sessionId: string, message: Message): void {
+    const entry = this.entryOf(message)
+    if (!entry.text.trim() && entry.images.length === 0) return
+    this.queue.add(sessionId, entry, str(message.before) || undefined)
+    this.options.post(this.queue.message(sessionId))
+    this.runQueued(this.tab(sessionId))
+  }
+
+  /** The pencil on a queued message: back into the field, whole, and out of the queue meanwhile. */
+  private takeQueued(sessionId: string, id: string): void {
+    const taken = this.queue.takeOut(sessionId, id)
+    // Already fired while the press was on its way: the list the page has says so.
+    if (!taken) return
+    this.options.post(this.queue.message(sessionId))
+    this.options.post({
+      type: 'queuedTaken',
+      sessionId,
+      id,
+      ...(taken.before ? { before: taken.before } : {}),
+      text: taken.entry.text,
+      ...(taken.entry.tokens !== undefined ? { tokens: taken.entry.tokens } : {}),
+      ...(taken.entry.quotes ? { quotes: taken.entry.quotes } : {}),
+    })
+  }
+
+  /** The next queued message, when the tab is free to take it. */
+  private runQueued(tab: Tab): void {
+    if (tab.status === 'running' || !this.tabs.has(tab.id) || this.rewinding.has(tab.id)) return
+    const next = this.queue.take(tab.id)
+    if (!next) return
+    this.options.post(this.queue.message(tab.id))
+    this.deliver(tab, next)
+  }
+
+  // --- MCP servers ------------------------------------------------------------------
+
+  /** Later, unless the hub has gone meanwhile. */
+  private later(ms: number, work: () => void): void {
+    const timer = setTimeout(() => {
+      if (!this.disposed) work()
+    }, ms)
+    timer.unref?.()
+  }
+
+  /**
+   * The servers as the conversation's process holds them - asked of the process, as `/mcp` is. `ifRunning`
+   * answers only out of a process already up: raising one costs every server it is configured with.
+   */
+  private async mcpList(sessionId: string, ifRunning = false): Promise<void> {
+    const tab = this.tabs.get(sessionId) ?? (ifRunning ? undefined : this.tab(sessionId))
+    if (!tab || (ifRunning && !tab.process)) return
+    const process = tab.process ?? this.start(tab)
+    const answer = await process.request('mcp_status', {}, 30_000)
+    if (!answer.response) {
+      this.options.post({ type: 'mcpActionResult', ok: false, message: answer.error ?? '' })
+      return
+    }
+    const servers = (Array.isArray(answer.response.mcpServers) ? (answer.response.mcpServers as Message[]) : []).map((server) => {
+      const config = (server.config as Message | undefined) ?? {}
+      const args = Array.isArray(config.args) ? config.args.filter((a): a is string => typeof a === 'string').join(' ') : ''
+      return {
+        name: str(server.name),
+        status: str(server.status),
+        scope: str(server.scope),
+        transport: str(config.type),
+        command: str(config.url).trim() || [str(config.command), args].filter((part) => part.trim()).join(' '),
+        error: str(server.error),
+      }
+    })
+    this.stats.noteMcp(servers.filter((server) => server.status === 'connected').length)
+    this.options.post({ type: 'mcpServers', servers })
+  }
+
+  private async mcpReconnect(sessionId: string, name: string): Promise<void> {
+    if (!name) return
+    const tab = this.tab(sessionId)
+    const answer = await (tab.process ?? this.start(tab)).request('mcp_reconnect', { serverName: name }, 30_000)
+    if (!answer.response) {
+      this.options.post({ type: 'mcpActionResult', ok: false, message: answer.error ?? '' })
+      return
+    }
+    this.options.post({ type: 'mcpActionResult', ok: true, message: `Reconnecting ${name}…` })
+    // The handshake takes seconds: asked at once, the status would be the previous one.
+    this.later(3_000, () => void this.mcpList(sessionId))
+  }
+
+  /** A sign-in to a server: its address opens in the browser, the CLI catches the code, the list follows. */
+  private async mcpAuthenticate(sessionId: string, name: string): Promise<void> {
+    if (!name) return
+    const tab = this.tab(sessionId)
+    const answer = await (tab.process ?? this.start(tab)).request('mcp_authenticate', { serverName: name }, 30_000)
+    if (!answer.response) {
+      this.options.post({ type: 'mcpActionResult', ok: false, message: answer.error ?? '' })
+      return
+    }
+    const url = str(answer.response.authUrl)
+    if (!url) {
+      this.options.post({ type: 'mcpActionResult', ok: true, message: `${name} is signed in.` })
+      this.later(2_000, () => void this.mcpList(sessionId))
+      return
+    }
+    this.options.editor?.openExternal(url)
+    this.options.post({ type: 'mcpActionResult', ok: true, message: `Finish signing in to ${name} in the browser - the list updates itself.` })
+    for (const delay of [10_000, 25_000, 60_000]) this.later(delay, () => void this.mcpList(sessionId))
+  }
+
+  /**
+   * Adding and removing are config edits, through `claude mcp add|remove`. A server only comes up in a new
+   * process, so the tab's process is raised again - after its turn, if one is running.
+   */
+  private async mcpEdit(sessionId: string, message: Message): Promise<void> {
+    const name = str(message.name).trim()
+    if (!name) return
+    const args =
+      message.type === 'mcpAdd'
+        ? ['mcp', 'add', ...(str(message.transport) ? ['--transport', str(message.transport)] : []), name, str(message.command).trim()]
+        : ['mcp', 'remove', name]
+    if (message.type === 'mcpAdd' && !str(message.command).trim()) return
+    const run = await runCli(this.executable, args, this.options.cwd)
+    if (!run.ok) {
+      this.options.post({ type: 'mcpActionResult', ok: false, message: run.stderr.trim() || run.stdout.trim() })
+      return
+    }
+    this.options.post({
+      type: 'mcpActionResult',
+      ok: true,
+      message: run.stdout.trim() || (message.type === 'mcpAdd' ? `Added ${name}.` : `Removed ${name}.`),
+    })
+    const tab = this.tabs.get(sessionId)
+    if (!tab?.process) return
+    if (tab.status === 'running') this.restartPending.add(tab.id)
+    else this.restartProcess(tab)
+  }
+
+  /** The tab's process raised again on the same conversation, and its servers asked for once it is up. */
+  private restartProcess(tab: Tab): void {
+    const old = tab.process
+    tab.process = undefined
+    old?.kill()
+    this.start(tab)
+    this.later(3_000, () => void this.mcpList(tab.id))
+  }
+
+  private async stopTask(sessionId: string, taskId: string): Promise<void> {
+    const process = this.tabs.get(sessionId)?.process
+    if (!process || !taskId) return
+    const answer = await process.request('stop_task', { task_id: taskId })
+    if (!answer.response) this.options.post({ type: 'error', sessionId, message: `Couldn't stop the task: ${answer.error ?? ''}` })
+  }
+
+  // --- Claude Code's own settings and the improve button -------------------------------
+
+  private claudeConfigMessage(entries?: ConfigEntry[], extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return { type: 'claudeConfig', settings: entries ? settingsOf(entries, this.options.cwd, this.settingSources()) : [], ...extra }
+  }
+
+  /** The `/config` screen: the catalogue the CLI prints, read once per executable, and the values from its files. */
+  private async sendClaudeConfig(): Promise<ConfigEntry[] | undefined> {
+    if (this.configCatalog?.executable === this.executable) {
+      this.options.post(this.claudeConfigMessage(this.configCatalog.entries))
+      return this.configCatalog.entries
+    }
+    this.options.post(this.claudeConfigMessage(undefined, { loading: true }))
+    const run = await runCli(this.executable, ['-p', '--no-session-persistence'], this.options.cwd, '/config')
+    const entries = parseCatalog(run.stdout)
+    if (entries.length === 0) {
+      const missing = !run.ok && /ENOENT|not found/i.test(run.stderr)
+      this.options.post(this.claudeConfigMessage(undefined, { error: missing ? 'noCli' : 'unreadable' }))
+      return undefined
+    }
+    this.configCatalog = { executable: this.executable, entries }
+    this.options.post(this.claudeConfigMessage(entries))
+    return entries
+  }
+
+  private async setClaudeConfig(key: string, value: string): Promise<void> {
+    const entries = this.configCatalog?.entries
+    const command = entries ? commandFor(entries, key, value) : undefined
+    if (!entries || !command || this.configChanging) {
+      this.options.post(this.claudeConfigMessage(entries, { outcome: { key, ok: false } }))
+      return
+    }
+    this.configChanging = true
+    const valueOf = (): string | undefined => settingsOf(entries.filter((e) => e.key === key), this.options.cwd, this.settingSources())[0]?.value
+    const before = valueOf()
+    const run = await runCli(this.executable, ['-p', '--no-session-persistence'], this.options.cwd, command)
+    this.configChanging = false
+    const after = valueOf()
+    const free = entries.find((e) => e.key === key)?.free === true
+    // A free value comes back as the CLI spelled it ("ja" is stored as "Japanese").
+    const ok = run.ok && (after === undefined || after.toLowerCase() === value.trim().toLowerCase() || (free && after !== before))
+    const said = (run.ok ? run.stdout : run.stderr).trim().slice(0, 400)
+    this.options.post(this.claudeConfigMessage(entries, { outcome: { key, ok, ...(said ? { message: said } : {}) } }))
+  }
+
+  private async improve(sessionId: string, message: Message): Promise<void> {
+    const id = str(message.id)
+    if (!id) return
+    const list = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [])
+    const result = await improvePrompt(this.executable, this.options.cwd, {
+      draft: str(message.draft),
+      attachments: list(message.attachments),
+      rejected: list(message.rejected),
+      instructions: this.settings.value.improveInstructions ?? '',
+      settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
+    })
+    this.options.post({ type: 'promptImproved', sessionId, id, ...result })
+  }
+
+  // --- Rewind and putting files back ------------------------------------------------
+
+  private codeAnswer(answer: { response?: Record<string, unknown>; error?: string; ended?: boolean }): Code {
+    return answer.response ? codeOf(answer.response) : codeOfError(answer.error ?? '', answer.ended)
+  }
+
+  /** The rewind dialog opening: what putting the code back to before the message would touch. */
+  private async previewRewind(sessionId: string, uuid: string): Promise<void> {
+    if (!isUuid(uuid)) return
+    const answer = (code: Code): void => this.options.post({ type: 'rewindPreview', sessionId, uuid, code: forPreview(code, this.options.cwd) })
+    if (!fileCheckpointing(this.options.cwd, this.settingSources())) {
+      answer({ state: 'off' })
+      return
+    }
+    const tab = this.tab(sessionId)
+    const process = tab.process ?? this.start(tab)
+    answer(this.codeAnswer(await process.request('rewind_files', { user_message_id: uuid, dry_run: true }, REWIND_TIMEOUT_MS)))
+  }
+
+  /**
+   * Cut the conversation back to before a message, and/or put the code back as it was then. In the
+   * order that lets a refusal touch nothing: the code is checked first (a dry run), the conversation is
+   * cut next, the files are put back last - their copies survive the cut. What was queued at the press
+   * was written about the dropped turns and goes with them; the questions of a stopped turn are withdrawn.
+   * The outcome goes to the page; a fork's code part refused is said in the parent's feed instead.
+   */
+  private async rewind(sessionId: string, uuid: string, lastSeen: string, conversation: boolean, files: boolean, behindFork = false): Promise<void> {
+    const tab = this.tabs.get(sessionId)
+    if (!tab || !isUuid(uuid) || (!conversation && !files)) return
+    const outcome = (fields: Record<string, unknown>): void => this.options.post({ type: 'rewindOutcome', sessionId, uuid, ...fields })
+    const refuse = (reason: string, detail = ''): void => {
+      if (behindFork) this.options.post({ type: 'error', sessionId, message: `FORK_CODE|${reason}|${detail}` })
+      outcome({ ok: false, reason, ...(detail ? { detail } : {}) })
+    }
+    if (files && !fileCheckpointing(this.options.cwd, this.settingSources())) {
+      refuse('code', 'off')
+      return
+    }
+    if (files) await this.options.editor?.saveAll().catch(() => undefined)
+
+    const queuedAtPress = conversation ? this.queue.of(sessionId).map((entry) => entry.id) : []
+    if (conversation) this.rewinding.add(sessionId)
+    let stopped = false
+    try {
+      const process = tab.process ?? this.start(tab)
+      if (files) {
+        const code = this.codeAnswer(await process.request('rewind_files', { user_message_id: uuid, dry_run: true }, REWIND_TIMEOUT_MS))
+        if (code.state !== 'ready') {
+          refuse('code', detailOf(code))
+          return
+        }
+      }
+      if (!conversation && tab.status === 'running') {
+        refuse('busy')
+        return
+      }
+
+      let prefill = ''
+      if (conversation) {
+        for (let attempt = 0; ; attempt++) {
+          const answer = await process.request(
+            'rewind_conversation',
+            { target_message_uuid: uuid, ...(isUuid(lastSeen) ? { last_seen_user_message_uuid: lastSeen } : {}), interrupt_if_running: true },
+            REWIND_TIMEOUT_MS,
+          )
+          if (!answer.response) {
+            refuse(refusalOfError(answer.error ?? '', answer.ended), answer.error ?? '')
+            return
+          }
+          if (answer.response.rewound === true) {
+            prefill = str(answer.response.prefillText)
+            break
+          }
+          // A message written into the running turn sits unread: stopped, the turn hands it over, and the next try cuts it too.
+          if (tab.status === 'running' && attempt < CUT_ATTEMPTS && waitsOnUnread(answer.response)) {
+            process.interrupt()
+            await sleep(CUT_RETRY_MS)
+            continue
+          }
+          refuse(refusalOf(str(answer.response.reason)), str(answer.response.error) || str(answer.response.reason))
+          return
+        }
+        stopped = tab.status === 'running'
+        for (const id of queuedAtPress) this.queue.remove(sessionId, id)
+        if (queuedAtPress.length > 0) this.options.post(this.queue.message(sessionId))
+        this.withdrawAll(tab)
+        this.options.post({ type: 'rewound', sessionId, uuid })
+        void this.refreshContext(tab)
+      }
+
+      let filesOutcome = 'skipped'
+      let detail = ''
+      if (files) {
+        const restored = await process.request('rewind_files', { user_message_id: uuid }, REWIND_TIMEOUT_MS)
+        if (restored.response?.canRewind === true) filesOutcome = 'restored'
+        else {
+          filesOutcome = 'failed'
+          detail = str(restored.response?.error) || restored.error || 'not restored'
+          if (!conversation) {
+            refuse('code', detail)
+            return
+          }
+        }
+      }
+      outcome({ ok: true, conversation, prefill, files: filesOutcome, ...(detail ? { detail } : {}) })
+    } finally {
+      this.rewinding.delete(sessionId)
+      // The cut stopped the turn and no `result` will come for it: it is ended here, after the answer.
+      if (stopped) this.setStatus(tab, 'idle')
+      else this.runQueued(tab)
+    }
+  }
+
+  /** A turn's changes put back in these files - or, with `restore`, made again - and how each went. */
+  private async revertChanges(sessionId: string, id: string, raw: unknown, restore: boolean): Promise<void> {
+    const files = requestsOf(raw)
+    if (!id || files.length === 0) return
+    // What is unsaved in an editor goes to disk first, or the revert and the editor fight over the file.
+    await this.options.editor?.saveAll().catch(() => undefined)
+    this.options.post({
+      type: 'changesReverted',
+      sessionId,
+      id,
+      ...(restore ? { restore: true } : {}),
+      files: files.map((file) => ({ path: file.path, outcome: applyToFile(path.resolve(this.options.cwd, file.path), file.edits, restore) })),
+    })
+  }
+
+  // --- Tabs: order, closing, opening again ---------------------------------------------
+
+  private reorder(order: Tab[]): void {
+    const entries = new Map(order.map((tab) => [tab.id, tab]))
+    this.tabs.clear()
+    for (const [id, tab] of entries) this.tabs.set(id, tab)
+    this.options.post(this.sessionsMessage())
+  }
+
+  /** A whole group (a tab and its forks) dragged before another group, or to the end. */
+  private reorderGroups(groupId: string, beforeGroupId?: string): void {
+    const all = [...this.tabs.values()]
+    const group = (tab: Tab): string => tab.groupId ?? tab.id
+    const moving = all.filter((tab) => group(tab) === groupId)
+    if (moving.length === 0) return
+    const rest = all.filter((tab) => group(tab) !== groupId)
+    const at = beforeGroupId ? rest.findIndex((tab) => group(tab) === beforeGroupId) : -1
+    this.reorder(at < 0 ? [...rest, ...moving] : [...rest.slice(0, at), ...moving, ...rest.slice(at)])
+  }
+
+  /** A fork dragged inside its own group: before another of its tabs, or to the group's end. */
+  private reorderTabs(sessionId: string, beforeSessionId?: string): void {
+    const tab = this.tabs.get(sessionId)
+    if (!tab) return
+    const group = tab.groupId ?? tab.id
+    const rest = [...this.tabs.values()].filter((t) => t !== tab)
+    const before = beforeSessionId ? rest.findIndex((t) => t.id === beforeSessionId && (t.groupId ?? t.id) === group) : -1
+    let at = before
+    if (at < 0) {
+      const last = rest.map((t) => t.groupId ?? t.id).lastIndexOf(group)
+      at = last < 0 ? rest.length : last + 1
+    }
+    this.reorder([...rest.slice(0, at), tab, ...rest.slice(at)])
+  }
+
+  /** A closed tab worth opening again: one with a conversation, a fork origin, a draft or something queued. */
+  private keepClosed(tab: Tab): void {
+    const draft = this.drafts[tab.id]
+    const queue = this.queue.of(tab.id)
+    if (!tab.conversationId && !tab.fork && !draft && queue.length === 0) return
+    const state = stateOf(tab)
+    this.closed.push({
+      kind: 'chat',
+      key: chatKey(state),
+      title: tab.title,
+      closedAt: Date.now(),
+      tab: state,
+      ...(draft ? { draft } : {}),
+      ...(queue.length ? { queue } : {}),
+    })
+    this.options.post(this.closed.message())
+  }
+
+  /**
+   * The tab closed last, or the row named: a conversation's tab comes back on its conversation (or its fork
+   * origin), with its draft and what was queued; one of the panel's own tabs only the page can open.
+   */
+  private reopenTab(open: string[], key?: string): void {
+    const held = (conversationId?: string): boolean => [...this.tabs.values()].some((tab) => conversationId !== undefined && tab.conversationId === conversationId)
+    for (;;) {
+      const entry = this.closed.take(key, (e) => (e.kind === 'panel' ? open.includes(e.id) : held(e.tab.conversationId)))
+      if (!entry) break
+      if (entry.kind === 'panel') {
+        this.options.post({ type: 'tabReopened', panel: entry.id, ...(entry.place ? { place: entry.place } : {}) })
+        break
+      }
+      const kept = entry.tab as unknown as TabState
+      const onDisk = kept.conversationId !== undefined && transcriptFile(this.options.cwd, kept.conversationId) !== undefined
+      if (!onDisk && !kept.fork && !entry.draft && !entry.queue?.length) {
+        if (key) break
+        continue
+      }
+      const id = this.tabs.has(kept.id) ? `session-${Date.now()}` : kept.id
+      const own = id === kept.id
+      const tab: Tab = {
+        ...kept,
+        id,
+        conversationId: onDisk ? kept.conversationId : undefined,
+        ...(own ? {} : { parentId: undefined, groupId: undefined, depth: undefined }),
+        status: 'idle',
+      }
+      this.tabs.set(id, tab)
+      if (entry.draft) this.drafts[id] = entry.draft
+      for (const queued of (entry.queue ?? []) as QueueEntry[]) this.queue.add(id, queued)
+      this.options.post(this.sessionsMessage())
+      if (entry.queue?.length) this.options.post(this.queue.message(id))
+      this.options.post({ type: 'drafts', drafts: this.drafts })
+      if (tab.conversationId) this.resume(id, tab.conversationId, tab.title)
+      else if (tab.fork) this.replayFork(tab)
+      this.options.post({ type: 'tabReopened', sessionId: id })
+      break
+    }
+    this.saveTabs()
+    this.options.post(this.closed.message())
+  }
+
+  // --- The clipboard and pictures -----------------------------------------------------
+
+  /** The system clipboard for the page, which on Linux does not trust its own (see webview/src/clipboard.ts). */
+  private async clipboardRead(id: string): Promise<void> {
+    let text = ''
+    try {
+      text = (await this.options.editor?.clipboardRead?.()) ?? ''
+    } catch (error) {
+      this.options.log(`the clipboard could not be read: ${String(error)}`)
+    }
+    this.options.post({ type: 'clipboard', id, text, html: '', image: '' })
+  }
+
+  /** Where the picture behind a chip is (PreviewPlace / PicturePlace in protocol.ts), as bytes or a file. */
+  private pictureAt(place: unknown): { file?: string; bytes?: { mediaType: string; data: string } } | undefined {
+    const at = (place ?? {}) as Message
+    const image = typeof at.image === 'number' ? at.image : -1
+    switch (at.kind) {
+      case 'file': {
+        const file = path.resolve(this.options.cwd, str(at.path))
+        return fs.existsSync(file) ? { file } : undefined
+      }
+      case 'queued': {
+        const entry = this.queue.of(str(at.sessionId)).find((e) => e.id === str(at.id))
+        const bytes = entry?.images[image]
+        return bytes ? { bytes } : undefined
+      }
+      case 'said': {
+        const tab = this.tabs.get(str(at.sessionId))
+        const sources = [tab?.conversationId, tab?.fork?.source].filter((id): id is string => Boolean(id))
+        for (const conversation of sources) {
+          const file = transcriptFile(this.options.cwd, conversation)
+          const bytes = file ? pictureInTranscript(file, str(at.uuid), image) : undefined
+          if (bytes) return { bytes }
+        }
+        return undefined
+      }
+      case 'bytes': {
+        const match = str(at.data).match(/^data:([^;,]+);base64,(.*)$/s)
+        return match ? { bytes: { mediaType: match[1], data: match[2] } } : undefined
+      }
+      default:
+        return undefined
+    }
+  }
+
+  /** The picture under the pointer; empty when there is none to read, so the preview says so. */
+  private previewImage(id: string, place: unknown): void {
+    if (!id) return
+    const found = this.pictureAt(place)
+    let data = ''
+    if (found?.file) data = dataUrlOfFile(found.file) ?? ''
+    else if (found?.bytes) data = `data:${found.bytes.mediaType};base64,${found.bytes.data}`
+    this.options.post({ type: 'imagePreview', id, data })
+  }
+
+  /** A click on a picture's chip: a file opens as itself; bytes are kept as a file first. */
+  private openPicture(id: string, place: unknown): void {
+    const found = this.pictureAt(place)
+    const file = found?.file ?? (found?.bytes ? this.pictures.keep(Buffer.from(found.bytes.data, 'base64'), found.bytes.mediaType) : undefined)
+    if (!file || !this.options.editor) {
+      this.options.post({ type: 'pictureUnopened', id })
+      return
+    }
+    this.options.editor.openFile(file)
+  }
+
+  /** The statistics drawn as a picture to share: into Downloads, and said so. */
+  private saveImage(name: string, data: string): void {
+    if (!data) return
+    try {
+      const file = saveDownload(name, data)
+      this.options.editor?.notify?.(`Saved ${path.basename(file)} in ${path.dirname(file)}`)
+    } catch (error) {
+      this.options.log(`the picture could not be saved: ${String(error)}`)
+    }
+  }
+
+  // --- Beside the conversation ------------------------------------------------------
+
+  private sideProgress(tab: Tab, event: Message): void {
+    const requestId = str(event.request_id)
+    const found = [...this.asides].find(([, aside]) => aside.requestId === requestId)
+    if (!found || !str(event.status)) return
+    const num = (value: unknown): number | undefined => (typeof value === 'number' ? value : undefined)
+    this.options.post({
+      type: 'sideProgress',
+      sessionId: tab.id,
+      id: found[0],
+      status: str(event.status),
+      ...(num(event.attempt) !== undefined ? { attempt: num(event.attempt) } : {}),
+      ...(num(event.max_retries) !== undefined ? { maxRetries: num(event.max_retries) } : {}),
+      ...(num(event.retry_delay_ms) !== undefined ? { delayMs: num(event.retry_delay_ms) } : {}),
+      ...(num(event.error_status) !== undefined ? { errorStatus: num(event.error_status) } : {}),
+    })
+  }
+
+  /** `!command`: run by the panel in the project's folder, not by the agent. */
+  private async bash(sessionId: string, id: string, command: string): Promise<void> {
+    if (!command.trim()) return
+    const result = await runShell(command, this.options.cwd)
+    this.options.post({ type: 'bashResult', sessionId, id, ...result })
+  }
+
+  /**
+   * `/btw`: a question beside the conversation, through the CLI's `side_question` control request - the
+   * turn is not stopped, no tool runs, nothing is written into the transcript. `history` is the thread's
+   * earlier exchanges, which the CLI keeps no copy of.
+   */
+  private async sideQuestion(sessionId: string, id: string, question: string, history: unknown): Promise<void> {
+    if (!id || !question.trim() || this.asides.has(id)) return
+    const tab = this.tab(sessionId)
+    const process = tab.process ?? this.start(tab)
+    const requestId = randomUUID()
+    this.asides.set(id, { tab, requestId })
+    const exchanges = (Array.isArray(history) ? (history as Message[]) : [])
+      .map((exchange) => ({
+        question: str(exchange?.question).slice(0, SIDE_TEXT_LIMIT),
+        response: str(exchange?.response).slice(0, SIDE_TEXT_LIMIT),
+        notice: str(exchange?.notice).slice(0, SIDE_TEXT_LIMIT),
+      }))
+      .filter((exchange) => exchange.question.trim() && exchange.response.trim())
+      .slice(-SIDE_HISTORY_KEPT)
+      .map(({ question: q, response, notice }) => ({ question: q, response, ...(notice.trim() ? { fallback_notice: notice } : {}) }))
+
+    const answer = await process.request('side_question', { question, history: exchanges }, SIDE_QUESTION_TIMEOUT_MS, requestId)
+    this.asides.delete(id)
+    const base = { type: 'sideAnswer', sessionId, id }
+    if (answer.response) {
+      const text = str(answer.response.response).trim()
+      const notice = str((answer.response.refusal_fallback as Message | undefined)?.content).trim()
+      if (!text) this.options.post({ ...base, outcome: 'empty' })
+      else if (answer.response.synthetic === true) this.options.post({ ...base, outcome: 'empty', text })
+      else this.options.post({ ...base, outcome: 'answered', text, ...(notice ? { notice } : {}) })
+    } else if (answer.error === 'Side question cancelled') {
+      this.options.post({ ...base, outcome: 'cancelled' })
+    } else {
+      const reason = answer.timedOut ? 'timeout' : answer.ended ? 'ended' : 'refused'
+      this.options.post({ ...base, outcome: 'failed', reason, message: answer.error ?? '' })
+    }
   }
 
   /**
@@ -470,18 +1576,28 @@ export class SessionHub {
       void tab.process?.control('apply_flag_settings', { settings: ClaudeProcess.effortSettings(value) })
       this.options.post({ type: 'effort', sessionId, effort: value })
       this.saveTabs()
+      // The last pick is what an unpinned new tab starts on.
+      this.settings.update({ effort: value })
+      this.options.post(this.newTabDefaults())
       return
     }
     const previous = tab.model
     tab.model = value
     this.saveTabs()
+    const remember = (): void => {
+      this.settings.update({ model: value })
+      this.options.post(this.newTabDefaults())
+    }
     if (!tab.process) {
       this.options.post({ type: 'model', sessionId, model: value, applied: true })
+      remember()
       return
     }
     void tab.process.control('set_model', { model: value || 'default' }).then((answer) => {
       if (answer) {
         this.options.post({ type: 'model', sessionId, model: value, applied: true })
+        remember()
+        void this.refreshContext(tab)
       } else {
         // Refused (or no answer): back to the model that works, so a restart does not bring the failed one up.
         tab.model = previous
@@ -492,8 +1608,12 @@ export class SessionHub {
   }
 
   private close(sessionId: string): void {
-    this.tabs.get(sessionId)?.process?.kill()
+    const tab = this.tabs.get(sessionId)
+    if (tab) this.keepClosed(tab)
+    tab?.process?.kill()
     this.tabs.delete(sessionId)
+    this.queue.clear(sessionId)
+    this.stats.noteSessionClosed(sessionId)
     delete this.drafts[sessionId]
     this.options.post(this.sessionsMessage())
   }
@@ -509,6 +1629,12 @@ export class SessionHub {
       effort: tab.effort,
       mode: tab.mode,
       resume: tab.conversationId,
+      // A fork not started yet comes up as a new conversation holding its source up to the line it was cut at.
+      fork: !tab.conversationId && tab.fork?.at ? { from: tab.fork.source, at: tab.fork.at } : undefined,
+      settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
+      // Copies of the files the agent's tools change, for rewinding the code - as the terminal keeps them.
+      env: fileCheckpointing(this.options.cwd, this.settingSources()) ? { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' } : undefined,
+      allowBypass: this.flags.allowBypass,
       onEvent: (event) => this.onEvent(tab, event),
       onStderr: (text) => this.options.log(`claude stderr (${tab.id}): ${text.trim()}`),
       onExit: (code) => {
@@ -522,6 +1648,10 @@ export class SessionHub {
       },
     })
     tab.process = process
+    if (this.settingSources() && !this.flags.settingSources) {
+      this.options.log(`this claude does not know ${SETTING_SOURCES_FLAG}: every settings layer is loaded`)
+    }
+    if (tab.fast) void process.control('apply_flag_settings', { settings: { fastMode: true } })
     return process
   }
 
@@ -539,20 +1669,30 @@ export class SessionHub {
       tab.process?.handleControlResponse(event)
       return
     }
+    // How a request of ours is getting on: only side questions ask to be told.
+    if (event.subtype === 'control_request_progress') {
+      this.sideProgress(tab, event)
+      return
+    }
 
     if (event.type === 'system' && event.subtype === 'init' && typeof event.session_id === 'string') {
       if (tab.conversationId !== event.session_id) {
         tab.conversationId = event.session_id
         this.options.post({ type: 'conversation', sessionId: tab.id, conversationId: event.session_id })
         this.saveTabs()
+        void this.refreshContext(tab)
       }
     }
 
     // Every event goes to the page untouched: it decides on its own what to draw (see feed/build.ts).
     this.options.post({ type: 'agent', sessionId: tab.id, event })
+    if (event.type !== 'stream_event') this.stats.noteEvent(tab.id, event)
 
     if (event.type === 'result') {
       this.setStatus(tab, 'idle')
+      void this.refreshTodayTokens()
+      void this.refreshContext(tab)
+      void this.sendFiles()
       // After every turn: the subscription windows and the context window size, and the branch.
       void this.refreshUsage(tab)
       void this.sendProject()
@@ -571,6 +1711,15 @@ export class SessionHub {
     this.options.post({ type: 'usage', account: '', ...parseUsage(answer) })
   }
 
+  /** Today's tokens across every project, read out of the transcripts: the "tok" figure by the input field. */
+  private async refreshTodayTokens(): Promise<void> {
+    try {
+      this.options.post({ type: 'usage', todayTokens: millions(await this.tokens.refresh()) })
+    } catch (error) {
+      this.options.log(`the tokens could not be read: ${String(error)}`)
+    }
+  }
+
   /** The Git branch for the line under the input field. */
   private sendProject(): Promise<void> {
     return new Promise((resolve) => {
@@ -585,7 +1734,9 @@ export class SessionHub {
   // --- Sign-in ----------------------------------------------------------------------
 
   private async sendAuth(): Promise<void> {
-    this.options.post({ type: 'auth', ...(await this.authStatus()) })
+    const auth = await this.authStatus()
+    this.options.post({ type: 'auth', ...auth })
+    if (auth.loggedIn) void this.refreshModels()
   }
 
   /**
@@ -615,6 +1766,7 @@ export class SessionHub {
   private async setExecutablePath(path: string): Promise<void> {
     await this.options.editor?.setExecutablePath(path)
     this.executable = path || 'claude'
+    this.modelsAsked = false
     await this.sendAuth()
   }
 
@@ -636,6 +1788,10 @@ export class SessionHub {
         this.options.log(`could not move conversation ${id} to the trash: ${String(error)}`)
         outcome = 'refused'
       }
+    }
+    if (outcome === 'trashed' && this.closed.forget(id)) {
+      this.saveTabs()
+      this.options.post(this.closed.message())
     }
     this.options.post({ type: 'historyDeleted', id, outcome })
     this.options.post(this.historyMessage())
@@ -665,6 +1821,8 @@ export class SessionHub {
       this.withdrawAll(tab)
     }
     tab.conversationId = conversationId
+    // Another conversation now: whatever this tab was forked from is not its story any more.
+    tab.fork = undefined
     if (title) tab.title = title
 
     this.options.post({ type: 'sessionReset', sessionId })
@@ -678,6 +1836,7 @@ export class SessionHub {
       this.options.post({ type: 'error', sessionId, message: 'This conversation is no longer on disk.' })
       return
     }
+    this.stats.noteResumed(sessionId, conversationId)
     const page = readPage(file)
     // The conversation goes on with the model it was had with, not the panel's default: its messages
     // were sized for that model's context window.
@@ -762,6 +1921,7 @@ export class SessionHub {
         ? deny('')
         : allow(request.input, decision === 'always' ? rememberRules(request) : [])
     tab.process?.respond(request.requestId, response)
+    this.stats.notePermission(request.toolName, decision)
     this.options.post({ type: 'permissionResolved', sessionId: tab.id, id, decision })
   }
 
@@ -781,6 +1941,7 @@ export class SessionHub {
     } else {
       tab.process?.respond(request.requestId, deny(message.trim() || KEEP_PLANNING))
     }
+    this.stats.notePlan(decision)
     this.options.post({ type: 'planResolved', sessionId: tab.id, id: itemId, decision })
   }
 
@@ -844,7 +2005,7 @@ export class SessionHub {
   private tab(sessionId: string): Tab {
     let tab = this.tabs.get(sessionId)
     if (!tab) {
-      tab = { id: sessionId, title: '', status: 'idle', ...this.settings.starting }
+      tab = { id: sessionId, title: '', status: 'idle', ...this.settings.starting, mode: this.startingMode() }
       this.tabs.set(sessionId, tab)
       this.options.post(this.sessionsMessage())
     }
@@ -854,7 +2015,11 @@ export class SessionHub {
   private setStatus(tab: Tab, status: Tab['status']): void {
     if (tab.status === status) return
     tab.status = status
+    this.stats.noteStatus(tab.id, status === 'running')
     this.options.post({ type: 'status', sessionId: tab.id, state: status })
+    // The turn is over, whichever way it ended: a process waiting to be raised again goes first, then the queue.
+    if (status === 'idle' && this.restartPending.delete(tab.id)) this.restartProcess(tab)
+    if (status === 'idle') this.runQueued(tab)
   }
 
   private preferencesMessage(): Record<string, unknown> {
@@ -863,7 +2028,7 @@ export class SessionHub {
     return {
       model: v.model,
       effort: v.effort,
-      mode: v.mode,
+      mode: this.startingMode(),
       newTabModel: v.newTabModel,
       newTabEffort: v.newTabEffort,
       startingModel: starting.model,
@@ -907,9 +2072,11 @@ export class SessionHub {
         id: tab.id,
         title: tab.title,
         titleSource: tab.title ? 'heuristic' : 'default',
-        kind: 'main',
-        groupId: tab.id,
-        depth: 0,
+        kind: tab.parentId ? 'branch' : 'main',
+        ...(tab.parentId ? { parentId: tab.parentId } : {}),
+        groupId: tab.groupId ?? tab.id,
+        depth: tab.depth ?? 0,
+        ...(tab.quote ? { quote: tab.quote } : {}),
         status: tab.status,
         awaitsYou: false,
       })),

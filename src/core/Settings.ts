@@ -8,6 +8,7 @@
 export interface SettingsData {
   model: string
   effort: string
+  /** What new tabs start in; empty is Claude Code's own `permissions.defaultMode` (see ClaudeSettings.ts). */
   mode: string
   newTabModel: string
   newTabEffort: string
@@ -24,6 +25,8 @@ export interface SettingsData {
   textSize?: number
   customModels?: string[]
   sounds?: { muted: string[]; volumes: Record<string, number> }
+  /** What the improve button asks by, in the person's own words; empty is the built-in text. */
+  improveInstructions?: string
 }
 
 export interface SettingsStore {
@@ -34,7 +37,7 @@ export interface SettingsStore {
 export const DEFAULTS: SettingsData = {
   model: '',
   effort: '',
-  mode: 'manual',
+  mode: '',
   newTabModel: '',
   newTabEffort: '',
 }

@@ -1,0 +1,678 @@
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { fakeClaude, tempDir, waitFor, writeJsonl } from './__fixtures__/fakeClaude'
+import { slugFor } from './History'
+import { type HubOptions, type SavedTabs, SessionHub } from './SessionHub'
+import type { SettingsData } from './Settings'
+
+type Message = Record<string, unknown>
+
+describe('SessionHub', () => {
+  let home: string
+  let project: string
+  let posted: Message[]
+  let logged: string[]
+  let hub: SessionHub | undefined
+  const saved = process.env.CLAUDE_CONFIG_DIR
+
+  beforeEach(() => {
+    home = tempDir()
+    project = fs.realpathSync(tempDir())
+    process.env.CLAUDE_CONFIG_DIR = home
+    posted = []
+    logged = []
+  })
+
+  afterEach(() => {
+    hub?.dispose()
+    hub = undefined
+    if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = saved
+    fs.rmSync(home, { recursive: true, force: true })
+    fs.rmSync(project, { recursive: true, force: true })
+  })
+
+  const make = (extra: Partial<HubOptions> = {}): SessionHub => {
+    // A disposed hub may still answer late (git, usage): only the current one is heard.
+    const created: SessionHub = new SessionHub({
+      cwd: project,
+      executable: fakeClaude(),
+      version: '9.9.9',
+      // The page receives batches as arrays; tests read them flat.
+      post: (message) => {
+        if (hub === created) posted.push(...(Array.isArray(message) ? (message as Message[]) : [message as Message]))
+      },
+      log: (line) => {
+        if (hub === created) logged.push(line)
+      },
+      ...extra,
+    })
+    hub = created
+    return created
+  }
+
+  const find = (type: string, where: (m: Message) => boolean = () => true): Message | undefined =>
+    posted.find((m) => m.type === type && where(m))
+  const all = (type: string): Message[] => posted.filter((m) => m.type === type)
+
+  it('answers ready with the initial state', async () => {
+    make().handle({ type: 'ready' })
+    await waitFor(() => find('project'))
+    expect(find('init')).toMatchObject({ type: 'init', projectName: path.basename(project), workingDirectory: project, pluginVersion: '9.9.9' })
+    expect(find('auth')).toEqual({ type: 'auth', installed: true, loggedIn: true, email: 'someone@example.com', executablePath: expect.any(String) as string })
+    expect(find('theme')).toEqual({ type: 'theme', theme: '', ideDark: true })
+    expect(find('locale')).toEqual({ type: 'locale', language: '', ideLanguage: 'en' })
+    expect(find('sessions')).toEqual({ type: 'sessions', sessions: [] })
+    expect(find('commandHints')).toEqual({ type: 'commandHints', hints: {} })
+  })
+
+  it('tells the page when the CLI is missing', async () => {
+    make({ executable: path.join(home, 'no-such-claude') }).handle({ type: 'checkAuth' })
+    expect(await waitFor(() => find('auth'))).toMatchObject({ installed: false, loggedIn: false })
+  })
+
+  it('runs a turn: echo, status, the agent’s events, back to idle', async () => {
+    const tabs: SavedTabs[] = []
+    make({ tabStore: { get: () => undefined, set: (value) => tabs.push(value) } })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+
+    expect(find('promptEcho')).toMatchObject({ sessionId: 't1', id: 'p1', text: 'hello' })
+    expect(find('promptReceived')).toEqual({ type: 'promptReceived', sessionId: 't1', id: 'p1' })
+    expect(all('status').map((m) => m.state)).toEqual(['running', 'idle'])
+    expect(find('conversation')).toEqual({ type: 'conversation', sessionId: 't1', conversationId: 'fake-session-1' })
+    const answer = find('agent', (m) => (m.event as Message).type === 'assistant')!.event as { message: { content: { text: string }[] } }
+    expect(answer.message.content[0].text).toBe('echo: hello')
+    expect(tabs.at(-1)?.tabs).toEqual([expect.objectContaining({ id: 't1', conversationId: 'fake-session-1' })])
+    // Usage is asked for after every turn.
+    expect(await waitFor(() => find('usage', (m) => m.account === ''))).toEqual({
+      type: 'usage',
+      account: '',
+      session: { percent: 42, resets: '2026-11-20T00:00:00Z' },
+      contextWindow: 200000,
+    })
+  })
+
+  it('adds the editor’s note to a message, but not to a slash command', async () => {
+    const editor = {
+      isDark: () => false,
+      language: () => 'fr-FR',
+      monoFamily: () => 'Mono',
+      snapshot: () => ({ path: 'src/a.ts', name: 'a.ts', selection: { startLine: 1, endLine: 2, text: 'code' } }),
+      runInTerminal: () => Promise.resolve(),
+      setExecutablePath: () => Promise.resolve(),
+      trash: () => Promise.resolve(),
+      saveAll: () => Promise.resolve(),
+      openFile: () => {},
+      openExternal: () => {},
+      clipboardWrite: () => {},
+      isAway: () => false,
+      playSound: () => {},
+    }
+    make({ editor })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'look', editor: true })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    expect(find('promptEcho')).toMatchObject({ editor: { path: 'src/a.ts', name: 'a.ts', from: 1, to: 2 } })
+    const reply = find('agent', (m) => (m.event as Message).type === 'assistant')!.event as { message: { content: { text: string }[] } }
+    expect(reply.message.content[0].text).toContain('The user selected the lines 1 to 2 from src/a.ts:\ncode')
+
+    posted = []
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: '/compact', editor: true })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    expect(find('promptEcho')).not.toHaveProperty('editor')
+  })
+
+  it('shows a permission card and passes the decision to the CLI', async () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'ask permission' })
+    const card = await waitFor(() => find('permission'))
+    expect(card).toEqual({
+      type: 'permission',
+      id: 'perm-1',
+      sessionId: 't1',
+      toolName: 'Bash',
+      target: 'wants to run a command',
+      command: 'ls -la',
+      mode: 'manual',
+      reason: 'needs approval',
+    })
+    hub!.handle({ type: 'permissionDecision', id: 'perm-1', decision: 'deny' })
+    expect(find('permissionResolved')).toEqual({ type: 'permissionResolved', sessionId: 't1', id: 'perm-1', decision: 'deny' })
+    const reply = await waitFor(() => find('agent', (m) => (m.event as Message).type === 'assistant'))
+    expect((reply.event as { message: { content: { text: string }[] } }).message.content[0].text).toBe('permission: deny (The user declined.)')
+  })
+
+  it('refuses a control request it does not know rather than leave the CLI waiting', async () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'unknown control' })
+    const reply = await waitFor(() => find('agent', (m) => (m.event as Message).type === 'assistant'))
+    expect((reply.event as { message: { content: { text: string }[] } }).message.content[0].text).toBe('refused: Not supported by this panel')
+    expect(find('permission')).toBeUndefined()
+  })
+
+  it('keeps settings in the store and echoes them to the page', () => {
+    let stored: SettingsData | undefined
+    make({ store: { get: () => stored, set: (value) => (stored = value) } })
+    hub!.handle({ type: 'setTheme', theme: 'dark' })
+    hub!.handle({ type: 'setSpellcheck', on: true })
+    hub!.handle({ type: 'setHiddenIndicators', hidden: ['cost', 3] })
+    hub!.handle({ type: 'setDefaultModel', model: 'opus' })
+    expect(stored).toMatchObject({ theme: 'dark', spellcheck: true, hiddenIndicators: ['cost', '3'], newTabModel: 'opus', model: '' })
+    expect(all('newTabDefaults').at(-1)).toMatchObject({ model: 'opus', startingModel: 'opus', unpinnedModel: '' })
+    expect(find('theme')).toEqual({ type: 'theme', theme: 'dark', ideDark: true })
+    expect(find('spellcheck')).toEqual({ type: 'spellcheck', on: true })
+    expect(find('indicators')).toEqual({ type: 'indicators', hidden: ['cost', '3'] })
+  })
+
+  it('brings back the saved tabs and drafts, unless restoring is off', async () => {
+    const savedTabs: SavedTabs = {
+      tabs: [{ id: 't1', title: 'Old tab', model: 'opus', effort: '', mode: 'plan' }],
+      activeTab: 't1',
+      drafts: { t1: { text: 'half-written' } },
+    }
+    make({ tabStore: { get: () => savedTabs, set: () => {} } }).handle({ type: 'ready' })
+    await waitFor(() => find('project'))
+    expect(find('sessions')).toMatchObject({ sessions: [{ id: 't1', title: 'Old tab', status: 'idle' }] })
+    expect(find('activeTab')).toEqual({ type: 'activeTab', sessionId: 't1' })
+    expect(find('drafts')).toEqual({ type: 'drafts', drafts: { t1: { text: 'half-written' } } })
+    hub!.dispose()
+    posted = []
+
+    make({
+      store: { get: () => ({ restoreTabs: false }), set: () => {} },
+      tabStore: { get: () => savedTabs, set: () => {} },
+    }).handle({ type: 'closeSession', sessionId: 'nothing' })
+    expect(find('sessions')).toEqual({ type: 'sessions', sessions: [] })
+  })
+
+  it('reopens a past conversation on the model it was had with', () => {
+    writeJsonl(path.join(home, 'projects', slugFor(project), 'conv-1.jsonl'), [
+      { type: 'user', uuid: 'u1', message: { role: 'user', content: 'question' } },
+      { type: 'assistant', uuid: 'a1', message: { model: 'claude-old', content: [{ type: 'text', text: 'answer' }] } },
+    ])
+    make().handle({ type: 'history' })
+    expect(find('history')).toMatchObject({ conversations: [{ id: 'conv-1', title: 'question', messages: 1 }], canDelete: false })
+
+    hub!.handle({ type: 'resumeSession', sessionId: 't1', conversationId: 'conv-1', title: 'question' })
+    expect(find('model')).toEqual({ type: 'model', sessionId: 't1', model: 'claude-old', applied: true, born: true })
+    expect(all('agent').map((m) => (m.event as Message).uuid)).toEqual(['u1', 'a1'])
+    expect(find('replayFinished')).toEqual({ type: 'replayFinished', sessionId: 't1' })
+
+    hub!.handle({ type: 'resumeSession', sessionId: 't2', conversationId: 'gone' })
+    expect(find('error', (m) => m.sessionId === 't2')).toMatchObject({ message: 'This conversation is no longer on disk.' })
+  })
+
+  it('refuses to trash a conversation a tab holds', async () => {
+    const trashed: string[][] = []
+    writeJsonl(path.join(home, 'projects', slugFor(project), 'conv-1.jsonl'), [{ type: 'user', message: { content: 'q' } }])
+    make({
+      editor: {
+        isDark: () => true, language: () => 'en', monoFamily: () => '', snapshot: () => undefined,
+        runInTerminal: () => Promise.resolve(), setExecutablePath: () => Promise.resolve(),
+        trash: (paths) => { trashed.push(paths); return Promise.resolve() },
+        saveAll: () => Promise.resolve(), openFile: () => {}, openExternal: () => {}, clipboardWrite: () => {},
+        isAway: () => false, playSound: () => {},
+      },
+    })
+    hub!.handle({ type: 'resumeSession', sessionId: 't1', conversationId: 'conv-1' })
+    hub!.handle({ type: 'deleteConversation', id: 'conv-1' })
+    expect(await waitFor(() => find('historyDeleted'))).toEqual({ type: 'historyDeleted', id: 'conv-1', outcome: 'open' })
+    expect(trashed).toEqual([])
+
+    hub!.handle({ type: 'closeSession', sessionId: 't1' })
+    hub!.handle({ type: 'deleteConversation', id: 'conv-1' })
+    await waitFor(() => (all('historyDeleted').length === 2 ? true : undefined))
+    expect(all('historyDeleted')[1]).toMatchObject({ outcome: 'trashed' })
+    expect(trashed).toEqual([[path.join(home, 'projects', slugFor(project), 'conv-1.jsonl')]])
+  })
+
+  it('routes the plugins screen to the CLI', async () => {
+    make().handle({ type: 'pluginList' })
+    hub!.handle({ type: 'marketplaceList' })
+    await waitFor(() => (find('plugins') && find('marketplaces') ? true : undefined))
+    expect((find('plugins') as { installed: unknown[] }).installed).toHaveLength(2)
+  })
+
+  it('answers the statistics tab and keeps the book in its file', async () => {
+    const statsFile = path.join(home, 'stats', 'statistics.json')
+    make({ statsFile, ideName: 'Test IDE' }).handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: '/compact' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    hub!.handle({ type: 'stat', kind: 'thanks', way: 'github' })
+    hub!.handle({ type: 'statistics' })
+    const stats = find('statistics') as Message & { days: Message[]; achievements: Message[] }
+    expect(stats).toMatchObject({ ide: 'Test IDE', project: { name: path.basename(project) } })
+    expect(stats.days).toEqual([expect.objectContaining({ prompts: 1, turns: 1, sessions: 1 })])
+    expect(stats.achievements.find((a) => a.id === 'slash')).toMatchObject({ tier: 1 })
+    expect(stats.achievements.find((a) => a.id === 'thanks')).toMatchObject({ tier: 1 })
+
+    hub!.dispose()
+    hub = undefined
+    const book = JSON.parse(fs.readFileSync(statsFile, 'utf8')) as { projects: Record<string, { days: Record<string, { turns: number }> }> }
+    expect(Object.values(Object.values(book.projects)[0].days)[0].turns).toBe(1)
+  })
+
+  const replies = (sessionId = 't1'): string[] =>
+    all('agent')
+      .filter((m) => m.sessionId === sessionId && !m.replay && (m.event as Message).type === 'assistant')
+      .map((m) => ((m.event as { message: { content: { text: string }[] } }).message.content[0].text))
+
+  it('holds a queued message until the turn ends, then sends it', async () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'slow turn' })
+    await waitFor(() => (find('status', (m) => m.state === 'running') ? true : undefined))
+    hub!.handle({ type: 'queuePrompt', sessionId: 't1', id: 'q1', text: 'after', tokens: [{ value: 'after' }] })
+    expect(find('queue')).toEqual({ type: 'queue', sessionId: 't1', items: [{ id: 'q1', text: 'after', images: 0, tokens: [{ value: 'after' }] }] })
+    await waitFor(() => (replies().length === 2 ? true : undefined))
+    expect(replies()).toEqual(['slow: slow turn', 'echo: after'])
+    expect(all('queue').at(-1)).toEqual({ type: 'queue', sessionId: 't1', items: [] })
+    expect(find('promptEcho', (m) => m.id === 'q1')).toMatchObject({ text: 'after', uuid: expect.stringMatching(/^[0-9a-f-]{36}$/) as string })
+  })
+
+  it('sends a queued message at once into a free tab', async () => {
+    make().handle({ type: 'queuePrompt', sessionId: 't1', id: 'q1', text: 'now' })
+    await waitFor(() => (replies().length === 1 ? true : undefined))
+    expect(replies()).toEqual(['echo: now'])
+  })
+
+  it('makes a slash command typed mid-turn wait for the turn to end', async () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'slow turn' })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: '/compact' })
+    expect(find('queue')).toMatchObject({ items: [{ id: 'p2', text: '/compact' }] })
+    await waitFor(() => (replies().length === 2 ? true : undefined))
+    expect(replies()[1]).toBe('echo: /compact')
+  })
+
+  it('hands a queued message back for editing, drops one, and reorders', async () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'slow turn' })
+    for (const id of ['a', 'b', 'c']) hub!.handle({ type: 'queuePrompt', sessionId: 't1', id, text: id, quotes: ['q'] })
+    hub!.handle({ type: 'takeQueued', sessionId: 't1', id: 'a' })
+    expect(find('queuedTaken')).toEqual({ type: 'queuedTaken', sessionId: 't1', id: 'a', before: 'b', text: 'a', quotes: ['q'] })
+    hub!.handle({ type: 'unqueuePrompt', sessionId: 't1', id: 'b' })
+    hub!.handle({ type: 'queuePrompt', sessionId: 't1', id: 'd', text: 'd' })
+    hub!.handle({ type: 'reorderQueue', sessionId: 't1', ids: ['d', 'c'] })
+    expect((all('queue').at(-1) as { items: { id: string }[] }).items.map((i) => i.id)).toEqual(['d', 'c'])
+    await waitFor(() => (replies().length === 3 ? true : undefined))
+    expect(replies()).toEqual(['slow: slow turn', 'echo: d', 'echo: c'])
+  })
+
+  it('forgets the queue of a closed tab', () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'slow turn' })
+    hub!.handle({ type: 'queuePrompt', sessionId: 't1', id: 'q1', text: 'later' })
+    hub!.handle({ type: 'closeSession', sessionId: 't1' })
+    hub!.handle({ type: 'queuePrompt', sessionId: 't2', id: 'q2', text: 'x' })
+    expect(find('queue', (m) => m.sessionId === 't1' && (m.items as unknown[]).length === 0)).toBeUndefined()
+  })
+
+  it('runs a ! command in the project and answers with its output', async () => {
+    make().handle({ type: 'bash', sessionId: 't1', id: 'b1', command: 'pwd; echo err >&2; exit 2' })
+    const result = await waitFor(() => find('bashResult'), 20_000)
+    expect(result).toMatchObject({ sessionId: 't1', id: 'b1', exitCode: 2, stderr: 'err\n' })
+    expect(String(result.stdout).trim()).toBe(project)
+  })
+
+  it('asks a side question beside the conversation, with its thread', async () => {
+    make().handle({
+      type: 'sideQuestion',
+      sessionId: 't1',
+      id: 's1',
+      question: 'why?',
+      history: [{ question: 'a', response: 'b' }, { question: '', response: 'dropped' }],
+    })
+    expect(await waitFor(() => find('sideAnswer'))).toEqual({ type: 'sideAnswer', sessionId: 't1', id: 's1', outcome: 'answered', text: 'aside: why? (1 before)' })
+    expect(find('sideProgress')).toEqual({ type: 'sideProgress', sessionId: 't1', id: 's1', status: 'started' })
+    // Progress is ours to route, not the feed's.
+    expect(find('agent', (m) => (m.event as Message).subtype === 'control_request_progress')).toBeUndefined()
+  })
+
+  it('says how a side question ended when it did not answer', async () => {
+    make().handle({ type: 'sideQuestion', sessionId: 't1', id: 's1', question: 'synthetic one', history: [] })
+    hub!.handle({ type: 'sideQuestion', sessionId: 't1', id: 's2', question: 'please refuse', history: [] })
+    hub!.handle({ type: 'sideQuestion', sessionId: 't1', id: 's3', question: 'slow one', history: [] })
+    await waitFor(() => (find('sideProgress', (m) => m.id === 's3') ? true : undefined))
+    hub!.handle({ type: 'sideQuestionCancel', sessionId: 't1', id: 's3' })
+    await waitFor(() => (all('sideAnswer').length === 3 ? true : undefined))
+    expect(find('sideAnswer', (m) => m.id === 's1')).toMatchObject({ outcome: 'empty', text: 'aside: synthetic one (0 before)' })
+    expect(find('sideAnswer', (m) => m.id === 's2')).toMatchObject({ outcome: 'failed', reason: 'refused', message: 'no thanks' })
+    expect(find('sideAnswer', (m) => m.id === 's3')).toMatchObject({ outcome: 'cancelled' })
+  })
+
+  it('forks a conversation from a message: inherits up to it, then runs as a new one', async () => {
+    const argsFile = path.join(home, 'args.jsonl')
+    process.env.FAKE_CLAUDE_ARGS = argsFile
+    const folder = path.join(home, 'projects', slugFor(project))
+    const line = (uuid: string, parent: string | null, type: string, text: string): Message => ({
+      parentUuid: parent, isSidechain: false, type, uuid, message: { role: type, content: text },
+    })
+    writeJsonl(path.join(folder, 'fake-session-1.jsonl'), [
+      line('11111111-1111-4111-8111-111111111111', null, 'user', 'first'),
+      line('22222222-2222-4222-8222-222222222222', '11111111-1111-4111-8111-111111111111', 'assistant', 'answer one'),
+      line('33333333-3333-4333-8333-333333333333', '22222222-2222-4222-8222-222222222222', 'user', 'second'),
+    ])
+    try {
+      make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      await waitFor(() => find('conversation', (m) => m.sessionId === 't1'))
+      hub!.handle({ type: 'newSession', sessionId: 'f1', kind: 'branch', title: 'Fork', parentId: 't1', before: '33333333-3333-4333-8333-333333333333', quote: 'q' })
+
+      expect(all('sessions').at(-1)).toMatchObject({
+        sessions: [{ id: 't1', kind: 'main', depth: 0 }, { id: 'f1', kind: 'branch', parentId: 't1', groupId: 't1', depth: 1, quote: 'q' }],
+      })
+      const replayed = all('agent').filter((m) => m.sessionId === 'f1').map((m) => m.event as Message)
+      expect(replayed.map((e) => e.uuid ?? e.type)).toEqual(['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', 'fork_seam'])
+      expect(replayed.at(-1)).toEqual({ type: 'fork_seam', source: 'fake-session-1', title: '', cut: true })
+      expect(find('replayFinished', (m) => m.sessionId === 'f1')).toBeDefined()
+
+      hub!.handle({ type: 'prompt', sessionId: 'f1', id: 'p2', text: 'in the fork' })
+      expect(await waitFor(() => find('conversation', (m) => m.sessionId === 'f1'))).toMatchObject({ conversationId: 'fake-fork-1' })
+      const launches = fs.readFileSync(argsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[])
+      const fork = launches.find((args) => args.includes('--fork-session'))!
+      expect(fork.slice(fork.indexOf('--resume'))).toEqual(['--resume', 'fake-session-1', '--fork-session', '--resume-session-at', '22222222-2222-4222-8222-222222222222'])
+    } finally {
+      delete process.env.FAKE_CLAUDE_ARGS
+    }
+  })
+
+  it('says a fork carries the whole conversation when its message is not there', async () => {
+    writeJsonl(path.join(home, 'projects', slugFor(project), 'fake-session-1.jsonl'), [
+      { parentUuid: null, type: 'user', uuid: '11111111-1111-4111-8111-111111111111', message: { content: 'x' } },
+    ])
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+    await waitFor(() => find('conversation', (m) => m.sessionId === 't1'))
+    hub!.handle({ type: 'newSession', sessionId: 'f1', kind: 'branch', title: '', parentId: 't1', before: '99999999-9999-4999-8999-999999999999' })
+    expect(find('error', (m) => m.sessionId === 'f1')).toEqual({ type: 'error', sessionId: 'f1', message: 'FORK_WHOLE' })
+  })
+
+  it('tells the page the model catalogue, the mode availability and the new-tab defaults when it opens', async () => {
+    make().handle({ type: 'ready' })
+    expect(await waitFor(() => find('models'))).toEqual({
+      type: 'models',
+      account: '',
+      models: [
+        { value: 'default', label: 'Default', description: 'Best', resolved: 'claude-x-5', fast: true },
+        { value: 'haiku', label: 'Haiku', description: 'Fast', resolved: 'claude-haiku-5', disabled: true },
+      ],
+    })
+    expect(await waitFor(() => find('modeAvailability'))).toEqual({ type: 'modeAvailability', bypassPermissions: true })
+    expect(find('newTabDefaults')).toMatchObject({ mode: 'manual', model: '', effort: '' })
+    expect(find('init')).toMatchObject({ settingSources: '' })
+  })
+
+  it('lists the project files for @, folders first marked, ignored folders left out', async () => {
+    fs.mkdirSync(path.join(project, 'src', 'deep'), { recursive: true })
+    fs.mkdirSync(path.join(project, 'node_modules', 'pkg'), { recursive: true })
+    fs.mkdirSync(path.join(project, '.git'), { recursive: true })
+    fs.writeFileSync(path.join(project, 'src', 'deep', 'a.ts'), '')
+    fs.writeFileSync(path.join(project, '.gitignore'), '')
+    fs.writeFileSync(path.join(project, 'node_modules', 'pkg', 'x.js'), '')
+    make().handle({ type: 'ready' })
+    expect(await waitFor(() => find('files'))).toEqual({ type: 'files', files: ['.gitignore', 'src/', 'src/deep/', 'src/deep/a.ts'] })
+  })
+
+  it('reports the context window after a turn, and keeps the last pick for new tabs', async () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+    expect(await waitFor(() => find('context'))).toEqual({ type: 'context', sessionId: 't1', used: 1234, max: 200000 })
+    hub!.handle({ type: 'setModel', sessionId: 't1', model: 'opus' })
+    hub!.handle({ type: 'setEffort', sessionId: 't1', effort: 'high' })
+    await waitFor(() => find('newTabDefaults', (m) => m.unpinnedModel === 'opus'))
+    expect(all('newTabDefaults').at(-1)).toMatchObject({ unpinnedModel: 'opus', unpinnedEffort: 'high', startingModel: 'opus' })
+  })
+
+  it('switches fast mode for one conversation and starts it that way', async () => {
+    const argsFile = path.join(home, 'args.jsonl')
+    process.env.FAKE_CLAUDE_ARGS = argsFile
+    try {
+      make().handle({ type: 'setFastMode', sessionId: 't1', on: true })
+      expect(find('fastMode')).toEqual({ type: 'fastMode', sessionId: 't1', on: true })
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+      const controls = fs.readFileSync(argsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as unknown[]).filter((l) => l[0] === 'control')
+      expect(controls).toContainEqual(['control', 'apply_flag_settings', { subtype: 'apply_flag_settings', settings: { fastMode: true } }])
+      hub!.handle({ type: 'setFastMode', sessionId: 't1', on: false })
+      await waitFor(() => (fs.readFileSync(argsFile, 'utf8').includes('"fastMode":false') ? true : undefined))
+    } finally {
+      delete process.env.FAKE_CLAUDE_ARGS
+    }
+  })
+
+  it('starts conversations with the settings layers chosen for the project', async () => {
+    const argsFile = path.join(home, 'args.jsonl')
+    process.env.FAKE_CLAUDE_ARGS = argsFile
+    fs.mkdirSync(path.join(project, '.claude'), { recursive: true })
+    fs.writeFileSync(path.join(project, '.claude', 'settings.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://x', OTHER: 'y' }, permissions: { defaultMode: 'plan' } }))
+    let stored: { settingSources?: string } | undefined
+    try {
+      make({ projectStore: { get: () => stored, set: (value) => (stored = value) } }).handle({ type: 'askSettingSources' })
+      expect(await waitFor(() => find('settingSources'))).toEqual({ type: 'settingSources', value: '', repository: ['ANTHROPIC_BASE_URL'], supported: true })
+      expect(find('newTabDefaults')).toBeUndefined()
+      hub!.handle({ type: 'setSettingSources', value: 'user' })
+      expect(stored).toEqual({ settingSources: 'user' })
+      // The project's defaultMode is no longer read.
+      expect(all('newTabDefaults').at(-1)).toMatchObject({ mode: 'manual' })
+      hub!.handle({ type: 'setSettingSources', value: 'nonsense --evil' })
+      expect(stored).toEqual({ settingSources: '' })
+      expect(all('newTabDefaults').at(-1)).toMatchObject({ mode: 'plan' })
+
+      hub!.handle({ type: 'setSettingSources', value: 'user,project' })
+      await waitFor(() => find('modeAvailability'))
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+      const launch = fs.readFileSync(argsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]).find((a) => a.includes('--print'))!
+      expect(launch.slice(launch.indexOf('--setting-sources'), launch.indexOf('--setting-sources') + 2)).toEqual(['--setting-sources', 'user,project'])
+      expect(launch).toContain('--allow-dangerously-skip-permissions')
+    } finally {
+      delete process.env.FAKE_CLAUDE_ARGS
+    }
+  })
+
+  const editorStub = (calls: { opened: string[]; notices: string[] } = { opened: [], notices: [] }) => ({
+    isDark: () => true, language: () => 'en', monoFamily: () => '', snapshot: () => undefined,
+    runInTerminal: () => Promise.resolve(), setExecutablePath: () => Promise.resolve(), trash: () => Promise.resolve(),
+    saveAll: () => Promise.resolve(), openFile: (file: string) => calls.opened.push(file), openExternal: () => {},
+    clipboardWrite: () => {}, isAway: () => false, playSound: () => {},
+    clipboardRead: () => Promise.resolve('copied text'),
+    notify: (text: string) => calls.notices.push(text),
+  })
+
+  it('previews and rewinds a conversation, code and queue included', async () => {
+    const saved = process.env.CLAUDE_CONFIG_DIR
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'first' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    const first = find('promptEcho', (m) => m.id === 'p1')!.uuid as string
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: 'very slow turn' })
+    hub!.handle({ type: 'queuePrompt', sessionId: 't1', id: 'q1', text: 'about the slow turn' })
+    expect(saved).toBe(process.env.CLAUDE_CONFIG_DIR)
+
+    hub!.handle({ type: 'rewindPreview', sessionId: 't1', uuid: first })
+    expect(await waitFor(() => find('rewindPreview'))).toEqual({
+      type: 'rewindPreview', sessionId: 't1', uuid: first,
+      code: { state: 'ready', files: ['src/a.ts', '/elsewhere/b.ts'], count: 2, insertions: 3, deletions: 1 },
+    })
+
+    hub!.handle({ type: 'rewind', sessionId: 't1', uuid: first, conversation: true, files: true })
+    expect(await waitFor(() => find('rewindOutcome'))).toEqual({
+      type: 'rewindOutcome', sessionId: 't1', uuid: first, ok: true, conversation: true, prefill: 'first', files: 'restored',
+    })
+    expect(find('rewound')).toEqual({ type: 'rewound', sessionId: 't1', uuid: first })
+    // The queued message was about the dropped turn: it went with it, and the stopped turn is over.
+    expect(all('queue').at(-1)).toEqual({ type: 'queue', sessionId: 't1', items: [] })
+    expect(all('status').at(-1)).toMatchObject({ state: 'idle' })
+    expect(replies()).not.toContain('echo: about the slow turn')
+  })
+
+  it('says why a rewind did not happen', async () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'first' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    hub!.handle({ type: 'rewind', sessionId: 't1', uuid: '99999999-9999-4999-8999-999999999999', conversation: true, files: false })
+    expect(await waitFor(() => find('rewindOutcome'))).toMatchObject({ ok: false, reason: 'gone', detail: 'no such message' })
+    hub!.handle({ type: 'rewind', sessionId: 't1', uuid: 'not-a-uuid', conversation: true, files: false })
+    expect(all('rewindOutcome')).toHaveLength(1)
+  })
+
+  it('reports the code part off when checkpoints are turned off', async () => {
+    fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ fileCheckpointingEnabled: false }))
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'first' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    const first = find('promptEcho')!.uuid as string
+    hub!.handle({ type: 'rewindPreview', sessionId: 't1', uuid: first })
+    expect(find('rewindPreview')).toMatchObject({ code: { state: 'off' } })
+    hub!.handle({ type: 'rewind', sessionId: 't1', uuid: first, conversation: true, files: true })
+    expect(await waitFor(() => find('rewindOutcome'))).toMatchObject({ ok: false, reason: 'code', detail: 'off' })
+  })
+
+  it('puts a turn\'s changes back in a file, and brings them back', async () => {
+    const file = path.join(project, 'f.txt')
+    fs.writeFileSync(file, 'a\nB\nc\n')
+    const files = [{ path: 'f.txt', edits: [{ kind: 'patch', hunks: [{ oldStart: 1, newStart: 1, lines: [' a', '-b', '+B', ' c'] }] }] }]
+    make({ editor: editorStub() }).handle({ type: 'revertChanges', sessionId: 't1', id: 'list-1', files })
+    expect(await waitFor(() => find('changesReverted'))).toEqual({ type: 'changesReverted', sessionId: 't1', id: 'list-1', files: [{ path: 'f.txt', outcome: 'reverted' }] })
+    expect(fs.readFileSync(file, 'utf8')).toBe('a\nb\nc\n')
+    hub!.handle({ type: 'revertChanges', sessionId: 't1', id: 'list-1', files, restore: true })
+    await waitFor(() => (all('changesReverted').length === 2 ? true : undefined))
+    expect(all('changesReverted')[1]).toMatchObject({ restore: true, files: [{ outcome: 'restored' }] })
+    expect(fs.readFileSync(file, 'utf8')).toBe('a\nB\nc\n')
+  })
+
+  it('reorders groups and the tabs inside a group', () => {
+    make()
+    for (const id of ['a', 'b', 'c']) hub!.handle({ type: 'newSession', sessionId: id, kind: 'main', title: id })
+    hub!.handle({ type: 'newSession', sessionId: 'a1', kind: 'branch', title: 'a1', parentId: 'a' })
+    hub!.handle({ type: 'newSession', sessionId: 'a2', kind: 'branch', title: 'a2', parentId: 'a' })
+    const order = (): string[] => (all('sessions').at(-1) as { sessions: { id: string }[] }).sessions.map((t) => t.id)
+    hub!.handle({ type: 'reorderGroups', groupId: 'a', beforeGroupId: 'c' })
+    expect(order()).toEqual(['b', 'a', 'a1', 'a2', 'c'])
+    hub!.handle({ type: 'reorderGroups', groupId: 'b' })
+    expect(order()).toEqual(['a', 'a1', 'a2', 'c', 'b'])
+    hub!.handle({ type: 'reorderTabs', sessionId: 'a2', beforeSessionId: 'a1' })
+    expect(order()).toEqual(['a', 'a2', 'a1', 'c', 'b'])
+    hub!.handle({ type: 'reorderTabs', sessionId: 'a2' })
+    expect(order()).toEqual(['a', 'a1', 'a2', 'c', 'b'])
+  })
+
+  it('keeps a closed conversation to open again, draft and all', async () => {
+    let saved: SavedTabs | undefined
+    make({ tabStore: { get: () => saved, set: (value) => (saved = value) } }).handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    hub!.handle({ type: 'renameSession', sessionId: 't1', title: 'Hello' })
+    hub!.handle({ type: 'saveDraft', sessionId: 't1', draft: { tokens: [{ value: 'half' }] } })
+    hub!.handle({ type: 'newSession', sessionId: 'empty', kind: 'main', title: '' })
+    hub!.handle({ type: 'closeSession', sessionId: 'empty' })
+    hub!.handle({ type: 'closeSession', sessionId: 't1' })
+    expect(all('closedTabs').at(-1)).toEqual({
+      type: 'closedTabs',
+      tabs: [{ key: 'chat:fake-session-1', title: 'Hello', closedAt: expect.any(Number) as number, kind: 'chat', conversationId: 'fake-session-1' }],
+    })
+    expect(saved?.closed).toHaveLength(1)
+
+    hub!.handle({ type: 'panelTabClosed', id: 'stats', title: 'Statistics', place: { at: 1, among: [] } })
+    hub!.handle({ type: 'reopenTab', open: [] })
+    expect(find('tabReopened')).toEqual({ type: 'tabReopened', panel: 'stats', place: { at: 1, among: [] } })
+    hub!.handle({ type: 'reopenTab', open: [] })
+    expect(all('tabReopened').at(-1)).toEqual({ type: 'tabReopened', sessionId: 't1' })
+    expect(all('sessions').at(-1)).toMatchObject({ sessions: [{ id: 't1', title: 'Hello' }] })
+    expect(all('drafts').at(-1)).toEqual({ type: 'drafts', drafts: { t1: { tokens: [{ value: 'half' }] } } })
+    expect(find('conversation', (m) => m.sessionId === 't1' && m.conversationId === 'fake-session-1')).toBeDefined()
+    expect(all('closedTabs').at(-1)).toEqual({ type: 'closedTabs', tabs: [] })
+  })
+
+  it('reads the clipboard, keeps pasted files, previews and opens pictures', async () => {
+    const calls = { opened: [] as string[], notices: [] as string[] }
+    const picturesDir = path.join(home, 'pasted')
+    make({ editor: editorStub(calls), picturesDir }).handle({ type: 'clipboardRead', id: 'c1' })
+    expect(await waitFor(() => find('clipboard'))).toEqual({ type: 'clipboard', id: 'c1', text: 'copied text', html: '', image: '' })
+
+    hub!.handle({ type: 'savePastedFile', id: 'p1', name: 'shot.png', mediaType: 'image/png', data: 'iVBORw0KGgo=' })
+    expect(find('pastedFile')).toEqual({ type: 'pastedFile', id: 'p1', path: path.join(picturesDir, 'shot.png') })
+
+    hub!.handle({ type: 'previewImage', id: 'v1', place: { kind: 'file', path: path.join(picturesDir, 'shot.png') } })
+    expect(find('imagePreview')).toEqual({ type: 'imagePreview', id: 'v1', data: 'data:image/png;base64,iVBORw0KGgo=' })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'x', text: 'slow turn' })
+    hub!.handle({ type: 'queuePrompt', sessionId: 't1', id: 'q1', text: 'look', images: [{ mediaType: 'image/gif', data: 'R0lG' }] })
+    hub!.handle({ type: 'previewImage', id: 'v2', place: { kind: 'queued', sessionId: 't1', id: 'q1', image: 0 } })
+    expect(find('imagePreview', (m) => m.id === 'v2')).toMatchObject({ data: 'data:image/gif;base64,R0lG' })
+    hub!.handle({ type: 'previewImage', id: 'v3', place: { kind: 'file', path: 'missing.png' } })
+    expect(find('imagePreview', (m) => m.id === 'v3')).toMatchObject({ data: '' })
+
+    hub!.handle({ type: 'openPicture', id: 'o1', place: { kind: 'bytes', data: 'data:image/png;base64,iVBORw0KGgo=' } })
+    expect(calls.opened[0]).toMatch(/pasted\/picture-[0-9a-f]{16}\.png$/)
+    hub!.handle({ type: 'openPicture', id: 'o2', place: { kind: 'said', sessionId: 't1', uuid: 'nope', image: 0 } })
+    expect(find('pictureUnopened')).toEqual({ type: 'pictureUnopened', id: 'o2' })
+  })
+
+  it('lists the MCP servers of the conversation, and only out of a live process when asked so', async () => {
+    make().handle({ type: 'mcpList', sessionId: 't1', ifRunning: true })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(find('mcpServers')).toBeUndefined()
+    hub!.handle({ type: 'mcpList', sessionId: 't1' })
+    expect(await waitFor(() => find('mcpServers'))).toEqual({
+      type: 'mcpServers',
+      servers: [
+        { name: 'files', status: 'connected', scope: 'project', transport: 'stdio', command: 'npx files-server --root .', error: '' },
+        { name: 'docs', status: 'needs-auth', scope: 'user', transport: 'http', command: 'https://docs.example/mcp', error: 'Sign in' },
+      ],
+    })
+  })
+
+  it('reconnects and signs in to a server, and edits the list through the CLI', async () => {
+    const opened: string[] = []
+    make({ editor: { ...editorStub(), openExternal: (url: string) => opened.push(url) } }).handle({ type: 'mcpReconnect', sessionId: 't1', name: 'files' })
+    expect(await waitFor(() => find('mcpActionResult'))).toEqual({ type: 'mcpActionResult', ok: true, message: 'Reconnecting files…' })
+    hub!.handle({ type: 'mcpAuthenticate', sessionId: 't1', name: 'docs' })
+    await waitFor(() => (opened.length ? true : undefined))
+    expect(opened).toEqual(['https://docs.example/oauth'])
+    posted = []
+    hub!.handle({ type: 'mcpAdd', sessionId: 't1', name: 'new', command: 'npx new-server', transport: 'stdio' })
+    expect(await waitFor(() => find('mcpActionResult'))).toEqual({ type: 'mcpActionResult', ok: true, message: 'Added MCP server new' })
+    posted = []
+    hub!.handle({ type: 'mcpRemove', sessionId: 't1', name: 'broken' })
+    expect(await waitFor(() => find('mcpActionResult'))).toEqual({ type: 'mcpActionResult', ok: false, message: 'No such server: broken' })
+  })
+
+  it('shows Claude Code\'s own settings and changes one through the CLI', async () => {
+    make().handle({ type: 'askClaudeConfig' })
+    expect(find('claudeConfig')).toEqual({ type: 'claudeConfig', settings: [], loading: true })
+    const ready = await waitFor(() => find('claudeConfig', (m) => (m.settings as unknown[]).length > 0))
+    expect((ready.settings as { key: string }[]).map((s) => s.key)).toEqual(['autoCompact', 'language', 'editor', 'brandNew'])
+    posted = []
+    hub!.handle({ type: 'setClaudeConfig', key: 'autoCompact', value: 'false' })
+    const changed = await waitFor(() => find('claudeConfig'))
+    expect(changed.outcome).toEqual({ key: 'autoCompact', ok: true, message: 'Set autoCompact to false' })
+    expect((changed.settings as { key: string; value?: string }[]).find((s) => s.key === 'autoCompact')?.value).toBe('false')
+    posted = []
+    hub!.handle({ type: 'setClaudeConfig', key: 'autoCompact', value: 'rm -rf' })
+    expect(find('claudeConfig')).toMatchObject({ outcome: { key: 'autoCompact', ok: false } })
+  })
+
+  it('answers /status, rewrites a draft, stops a task and shows a workflow agent', async () => {
+    make().handle({ type: 'sessionInfo', sessionId: 't1' })
+    expect(find('sessionInfo')).toEqual({ type: 'sessionInfo', sessionId: 't1' })
+    hub!.handle({ type: 'setImproveInstructions', text: 'Be brief.' })
+    hub!.handle({ type: 'improvePrompt', sessionId: 't1', id: 'i1', draft: 'make it work', attachments: [] })
+    expect(await waitFor(() => find('promptImproved'))).toEqual({ type: 'promptImproved', sessionId: 't1', id: 'i1', text: 'Improved: make it work (bare)' })
+    hub!.handle({ type: 'improvePrompt', sessionId: 't1', id: 'i2', draft: '  ', attachments: [] })
+    expect(await waitFor(() => find('promptImproved', (m) => m.id === 'i2'))).toMatchObject({ error: 'There is nothing in the field to rewrite.' })
+
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+    await waitFor(() => find('conversation'))
+    hub!.handle({ type: 'stopTask', sessionId: 't1', taskId: 'gone' })
+    expect(await waitFor(() => find('error'))).toEqual({ type: 'error', sessionId: 't1', message: "Couldn't stop the task: not there" })
+
+    const run = path.join(home, 'projects', slugFor(project), 'fake-session-1', 'subagents', 'workflows', 'run-1')
+    writeJsonl(path.join(run, 'agent-a7.jsonl'), [{ type: 'user', message: { content: 'errand' } }])
+    hub!.handle({ type: 'agentTranscript', sessionId: 't1', agentId: 'a7' })
+    expect(find('agentTranscript')).toMatchObject({ agentId: 'a7', found: true, prompt: 'errand' })
+    hub!.handle({ type: 'agentTranscript', sessionId: 't1', agentId: '../x' })
+    expect(find('agentTranscript', (m) => m.agentId === '../x')).toMatchObject({ found: false })
+    expect(find('init')).toBeUndefined()
+  })
+
+  it('passes a panel key to the page and draws the keys it has', async () => {
+    make({ panelKeys: { newTab: ['ctrl+t'] } }).handle({ type: 'ready' })
+    await waitFor(() => find('init'))
+    expect(find('panelKeys')).toMatchObject({ keys: { newTab: [[{ text: 'Ctrl' }, { text: 'T' }]] } })
+    expect(find('init')).toMatchObject({ improve: { instructions: '', builtIn: expect.stringContaining('Rewrite the draft') as string } })
+    hub!.panelKey('nextTab')
+    expect(find('panelKey')).toEqual({ type: 'panelKey', command: 'nextTab' })
+  })
+
+  it('logs what it does not handle yet', () => {
+    make().handle({ type: 'somethingNew', x: 1 })
+    expect(logged).toEqual(['not handled yet: {"type":"somethingNew","x":1}'])
+  })
+})
