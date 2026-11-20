@@ -89,6 +89,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
       statsFile: vscode.Uri.joinPath(this.context.globalStorageUri, 'statistics.json').fsPath,
       panelKeys: panelKeyBindings(this.context),
       picturesDir: vscode.Uri.joinPath(this.context.globalStorageUri, 'pasted').fsPath,
+      searchDir: vscode.Uri.joinPath(this.context.globalStorageUri, 'search').fsPath,
       ideName: vscode.env.appName,
       ideVersion: vscode.version,
       // Settings follow the person across projects, as they did in the JetBrains plugin.

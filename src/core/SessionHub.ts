@@ -6,7 +6,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { ClaudeProcess } from './ClaudeProcess'
-import { claudeHome, conversationFiles, listConversations, readPage, transcriptFile } from './History'
+import { claudeHome, conversationFiles, listConversations, readPage, slugFor, transcriptFile } from './History'
 import { scanCommands } from './Commands'
 import { Plugins } from './Plugins'
 import { FORK_WHOLE, type ForkOrigin, inheritedUuids, resolveFork, seamEvent } from './Fork'
@@ -17,6 +17,8 @@ import { type Entry as ConfigEntry, commandFor, parseCatalog, settingsOf } from 
 import { BUILT_IN_INSTRUCTIONS, improvePrompt } from './Improver'
 import { agentTranscript } from './Agents'
 import { DebugTrail, debugReport } from './Feedback'
+import { SearchIndex, transcriptsOf } from './search/SearchIndex'
+import type { Hit } from './search/TextIndex'
 import { type PanelKeyName, panelKeysMessage } from './PanelKeys'
 import {
   SETTING_SOURCES_FLAG,
@@ -81,6 +83,10 @@ export interface HubOptions {
   ideName?: string
   /** The editor's version, for the debug report. */
   ideVersion?: string
+  /** Where the search keeps its copy of each project's words (a folder per project inside); memory only when absent. */
+  searchDir?: string
+  /** How long after the start the search index is first built, in the background. */
+  searchWarmUpMs?: number
   /**
    * Where this project's open tabs and drafts are kept between restarts (VSCode's workspaceState), so
    * they come back when the project is opened again.
@@ -184,6 +190,12 @@ const stateOf = ({ id, title, conversationId, model, effort, mode, parentId, gro
   ...(parentId ? { parentId, groupId, depth, quote, fork } : {}),
 })
 
+/** How many hits a list is worth, and how much of a message travels with its hit. */
+const SEARCH_LIMIT = 50
+const SEARCH_TEXT_LIMIT = 3_000
+/** Late enough not to compete with the opening of the project, early enough to be done before anybody searches. */
+const SEARCH_WARM_UP_MS = 20_000
+
 const USAGE_DECLINED = { type: 'usageStats', consent: 'declined', lastSent: 0 } as const
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -222,6 +234,8 @@ export class SessionHub {
   private filesSentAt = 0
   private readonly closed = new ClosedTabs()
   private readonly trail = new DebugTrail()
+  private searchIndexOf?: SearchIndex
+  private readonly searchWarmUp: NodeJS.Timeout
   private cliVersion?: Promise<string>
   /** Tabs whose conversation is being cut: what is queued waits for the answer. */
   private readonly rewinding = new Set<string>()
@@ -235,6 +249,13 @@ export class SessionHub {
 
   constructor(private readonly options: HubOptions) {
     this.settings = new Settings(options.store)
+    // The first build reads every transcript of the project: paid in the background, not at the first keystroke.
+    this.searchWarmUp = setTimeout(() => {
+      this.searchIndex()
+        .refresh({ force: true })
+        .catch((error: unknown) => options.log(`search: warm-up failed: ${String(error)}`))
+    }, options.searchWarmUpMs ?? SEARCH_WARM_UP_MS)
+    this.searchWarmUp.unref()
     this.executable = options.executable
     this.ledger = new StatsLedger(options.statsFile, options.log)
     this.tokens = new TranscriptTokens(this.ledger, () => path.join(claudeHome(), 'projects'))
@@ -501,6 +522,9 @@ export class SessionHub {
       case 'usageStatsPreview':
         this.options.post({ type: 'usageStatsReport', text: '' })
         return
+      case 'search':
+        void this.find(message)
+        return
       case 'feedbackOpen':
         void this.readCliVersion()
         return
@@ -665,6 +689,7 @@ export class SessionHub {
 
   dispose(): void {
     this.disposed = true
+    clearTimeout(this.searchWarmUp)
     for (const tab of this.tabs.values()) tab.process?.kill()
     this.tabs.clear()
     this.stats.dispose()
@@ -708,6 +733,67 @@ export class SessionHub {
     void this.sendFiles(true)
     void this.readFlags().then(() => this.sendModeAvailability())
     if (auth.loggedIn) void this.refreshModels()
+  }
+
+  // --- Search ------------------------------------------------------------------
+
+  private searchIndex(): SearchIndex {
+    this.searchIndexOf ??= new SearchIndex(
+      this.options.searchDir ? path.join(this.options.searchDir, slugFor(this.options.cwd)) : undefined,
+      () => transcriptsOf(this.options.cwd),
+      this.options.log,
+    )
+    return this.searchIndexOf
+  }
+
+  /** A typed search, in the tab's conversation or the whole project; both scopes are counted either way. */
+  private async find(message: Message): Promise<void> {
+    const id = str(message.id)
+    if (!id) return
+    const onlyThatChat = str(message.scope) === 'chat'
+    const conversation = this.tabs.get(str(message.sessionId))?.conversationId
+    const index = this.searchIndex()
+    try {
+      await index.refresh()
+      const found = index.search(str(message.query), {
+        conversation,
+        onlyThatChat,
+        limit: SEARCH_LIMIT,
+        matchCase: message.matchCase === true,
+        wholeWords: message.wholeWords === true,
+      })
+      this.options.post({
+        type: 'searchResults',
+        id,
+        hits: found.hits.map((hit) => this.hitMessage(index, hit)),
+        terms: found.terms,
+        counts: { chat: found.chatTotal, project: found.total, conversations: found.conversations },
+        total: onlyThatChat ? found.chatTotal : found.total,
+      })
+    } catch (error) {
+      this.options.log(`search failed: ${String(error)}`)
+      this.options.post({ type: 'searchResults', id, hits: [], terms: [], error: `The search failed: ${error instanceof Error ? error.message : String(error)}` })
+    }
+  }
+
+  private hitMessage(index: SearchIndex, hit: Hit): Message {
+    const { message } = hit
+    const titleSource = index.titleSourceOf(message.conversation)
+    return {
+      conversationId: message.conversation,
+      uuid: message.uuid,
+      speaker: message.speaker,
+      at: message.at,
+      title: index.titleOf(message.conversation),
+      named: titleSource !== 'heuristic',
+      titleSource,
+      messages: index.messagesIn(message.conversation),
+      snippet: hit.snippet,
+      spans: hit.spans,
+      text: message.text.slice(0, SEARCH_TEXT_LIMIT),
+      truncated: message.text.length > SEARCH_TEXT_LIMIT,
+      length: message.text.length,
+    }
   }
 
   // --- Feedback ------------------------------------------------------------------

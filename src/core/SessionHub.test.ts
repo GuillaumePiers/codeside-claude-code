@@ -97,6 +97,28 @@ describe('SessionHub', () => {
     expect(text).not.toContain('echo:')
   })
 
+  it('searches the project, and the conversation of the tab, counting both', async () => {
+    const folder = path.join(home, 'projects', slugFor(project))
+    const said = (uuid: string, text: string, type = 'user') => ({ type, uuid, timestamp: '2026-11-20T10:00:00.000Z', message: { role: type, content: [{ type: 'text', text }] } })
+    make({ searchDir: path.join(home, 'search') })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    writeJsonl(path.join(folder, 'fake-session-1.jsonl'), [said('u1', 'the deepgram balance is hidden'), said('a1', 'An Owner key shows it', 'assistant')])
+    writeJsonl(path.join(folder, 'other.jsonl'), [said('u2', 'deepgram again'), { type: 'ai-title', aiTitle: 'Other talk' }])
+
+    hub!.handle({ type: 'search', id: 's1', sessionId: 't1', scope: 'project', query: 'deepgr' })
+    const everywhere = await waitFor(() => find('searchResults', (m) => m.id === 's1'))
+    expect(everywhere).toMatchObject({ counts: { chat: 1, project: 2, conversations: 2 }, total: 2, terms: [{ term: 'deepgram', paint: 6 }] })
+    const other = (everywhere.hits as Message[]).find((hit) => hit.conversationId === 'other')
+    expect(other).toMatchObject({ uuid: 'u2', speaker: 'you', title: 'Other talk', titleSource: 'llm', named: true, messages: 1, snippet: 'deepgram again', spans: [[0, 6]], text: 'deepgram again', truncated: false, length: 14 })
+
+    hub!.handle({ type: 'search', id: 's2', sessionId: 't1', scope: 'chat', query: 'deepgram' })
+    const inChat = await waitFor(() => find('searchResults', (m) => m.id === 's2'))
+    expect((inChat.hits as Message[]).map((hit) => hit.uuid)).toEqual(['u1'])
+    expect(inChat.total).toBe(1)
+    expect(fs.existsSync(path.join(home, 'search', slugFor(project), 'manifest.json'))).toBe(true)
+  })
+
   it('tells the page when the CLI is missing', async () => {
     make({ executable: path.join(home, 'no-such-claude') }).handle({ type: 'checkAuth' })
     expect(await waitFor(() => find('auth'))).toMatchObject({ installed: false, loggedIn: false })
