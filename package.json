@@ -2,7 +2,7 @@
   "name": "codeside",
   "displayName": "Codeside",
   "description": "A chat GUI for Claude Code. Independent modified version of Amazing Claude Code GUI by Maksim Zolotoi, not the original.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "GuillaumePierson",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {

@@ -258,7 +258,7 @@ export const fr: Dict = {
     },
     tokens: { label: 'Tokens du jour', hint: 'Dépensés aujourd’hui, tous projets confondus' },
     feedback: { label: 'Bouton de retour', hint: 'La bulle qui ouvre l’écran des retours - le menu garde son propre accès' },
-    thanks: { label: 'Cœur', hint: 'Une étoile, un avis, un mot à un ami ou un pourboire' },
+    thanks: { label: 'Cœur', hint: 'Un mot à un ami' },
   },
 
   history: {
@@ -1066,15 +1066,9 @@ export const fr: Dict = {
   thanks: {
     button: 'Le plugin te plaît ? Dis merci',
     title: 'DIRE MERCI',
-    star: 'Mettre une étoile sur GitHub',
-    starSub: 'Aide les autres à trouver le plugin',
-    rate: 'Le noter sur la page du plugin',
-    rateSub: 'Un avis sur le JetBrains Marketplace',
     share: 'Partager avec des amis',
     shareSub: 'Copie une phrase à son sujet et le lien',
     shareCopied: 'Copié - colle-le où tu veux',
-    tip: 'Laisser un pourboire',
-    tipSub: 'Sur Ko-fi, une fois ou chaque mois',
     shareText:
       'Jette un œil à Codeside - une interface de chat pour Claude Code dans VSCode',
   },
@@ -1601,21 +1595,17 @@ export const fr: Dict = {
   feedback: {
     button: 'Tu veux changer quelque chose ?',
     lead:
-      'Je fais ce plugin seul, et il me coûte une bonne part de mon abonnement Claude et beaucoup de temps. Du coup, je ne prends plus les demandes ni les rapports de bug ici. Si tu veux que quelque chose change, il y a deux chemins :',
+      'Codeside est développé en public sur GitLab. Un bug, un manque ? Ouvre un ticket là-bas - pour un bug, copie dedans le rapport de débogage ci-dessous.',
     ways: {
-      tip: {
-        title: 'Soutenir et demander',
-        body: 'Laisse un pourboire sur Ko-fi et écris dans le message ce que tu aimerais. Je m’en occupe.',
-      },
-      code: {
-        title: 'Le faire toi-même',
-        body: 'Le code est ouvert : fais la modification et ouvre une pull request. Je la relis et je la fusionnerai peut-être.',
+      issue: {
+        title: 'Ouvrir un ticket',
+        body: 'Décris le bug ou le changement que tu aimerais. Le code est ouvert aussi : les merge requests sont bienvenues.',
       },
     },
     thanks: 'Merci d’utiliser le plugin',
     report: 'Rapport de débogage de cet onglet',
     reportNote: (tab) =>
-      `Pour une pull request sur un bug, ou pour quand je te le demande. C’est le rapport entier${tab ? ` de l’onglet ${tab}` : ''}, construit ici, dans ton IDE, à partir de ce que le plugin a vu lui-même : versions, la forme de la conversation et ce qui a échoué - pas un mot de ce qui a été dit. Les noms de fichiers apparaissent sous forme de hachages courts.`,
+      `Pour un ticket sur un bug. C’est le rapport entier${tab ? ` de l’onglet ${tab}` : ''}, construit ici, dans ton éditeur, à partir de ce que Codeside a vu lui-même : versions, réglages de l’onglet, démarrages, arrêts et sortie d’erreur du CLI - pas un mot de ce qui a été dit.`,
     building: 'Construction…',
     copy: 'Copier',
     copied: 'Copié',

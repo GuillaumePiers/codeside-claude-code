@@ -257,7 +257,7 @@ export const de: Dict = {
     },
     tokens: { label: 'Tokens heute', hint: 'Heute verbraucht, über alle Projekte' },
     feedback: { label: 'Feedback-Knopf', hint: 'Die Sprechblase, die den Feedback-Bildschirm öffnet - das Menü behält seinen eigenen Weg dorthin' },
-    thanks: { label: 'Herz', hint: 'Ein Stern, eine Bewertung, ein Wort an einen Freund oder ein Trinkgeld' },
+    thanks: { label: 'Herz', hint: 'Ein Wort an einen Freund' },
   },
 
   history: {
@@ -1065,15 +1065,9 @@ export const de: Dict = {
   thanks: {
     button: 'Gefällt dir das Plugin? Sag Danke',
     title: 'DANKE SAGEN',
-    star: 'Auf GitHub einen Stern geben',
-    starSub: 'Hilft anderen, das Plugin zu finden',
-    rate: 'Auf der Plugin-Seite bewerten',
-    rateSub: 'Eine Rezension im JetBrains Marketplace',
     share: 'Mit Freunden teilen',
     shareSub: 'Kopiert eine Zeile darüber und den Link',
     shareCopied: 'Kopiert - füg es ein, wo du magst',
-    tip: 'Trinkgeld geben',
-    tipSub: 'Auf Ko-fi, einmalig oder monatlich',
     shareText:
       'Schau dir Codeside an - eine Chat-Oberfläche für Claude Code in VSCode',
   },
@@ -1583,21 +1577,17 @@ export const de: Dict = {
   feedback: {
     button: 'Möchtest du etwas ändern?',
     lead:
-      'Ich baue dieses Plugin allein, und es kostet mich einen großen Teil meines Claude-Abos und viel Zeit. Deshalb nehme ich hier keine Wünsche und Bug-Meldungen mehr an. Wenn du etwas geändert haben möchtest, gibt es zwei Wege:',
+      'Codeside wird offen auf GitLab entwickelt. Einen Fehler gefunden oder fehlt dir etwas? Eröffne dort ein Issue - bei einem Fehler kopiere den Debug-Bericht unten hinein.',
     ways: {
-      tip: {
-        title: 'Unterstützen und wünschen',
-        body: 'Gib ein Trinkgeld auf Ko-fi und schreib in die Nachricht, was du dir wünschst. Ich setze es um.',
-      },
-      code: {
-        title: 'Selbst bauen',
-        body: 'Der Code ist offen: Mach die Änderung und öffne einen Pull Request. Ich schaue ihn mir an und merge ihn vielleicht.',
+      issue: {
+        title: 'Issue eröffnen',
+        body: 'Beschreibe den Fehler oder die gewünschte Änderung. Der Code ist ebenfalls offen: Merge Requests sind willkommen.',
       },
     },
     thanks: 'Danke, dass du das Plugin nutzt',
     report: 'Debug-Bericht dieses Tabs',
     reportNote: (tab) =>
-      `Für einen Pull Request zu einem Bug, oder wenn ich danach frage. Das ist der ganze Bericht${tab ? ` für den Tab ${tab}` : ''}, hier in deiner IDE gebaut aus dem, was das Plugin selbst gesehen hat: Versionen, die Form des Gesprächs und was schiefging - kein Wort von dem, was gesagt wurde. Dateinamen erscheinen als kurze Hashes.`,
+      `Für ein Issue zu einem Fehler. Das ist der ganze Bericht${tab ? ` für den Tab ${tab}` : ''}, hier in deinem Editor aus dem erstellt, was Codeside selbst gesehen hat: Versionen, die Einstellungen des Tabs sowie Starts, Beendigungen und Fehlerausgabe der CLI - nichts von dem, was gesagt wurde.`,
     building: 'Wird gebaut…',
     copy: 'Kopieren',
     copied: 'Kopiert',

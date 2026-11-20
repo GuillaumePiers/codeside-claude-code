@@ -29,6 +29,11 @@ if (args[0] === '--help') {
   process.exit(0)
 }
 
+if (args[0] === '--version') {
+  out('9.8.7 (Claude Code)')
+  process.exit(0)
+}
+
 if (args[0] === 'auth' && args[1] === 'status') {
   out({ loggedIn: true, email: 'someone@example.com' })
   process.exit(0)
@@ -86,6 +91,33 @@ if (args[0] === '-p') {
       if (names[key]) config[names[key]] = value === 'true' ? true : value === 'false' ? false : value
       fs.writeFileSync(file, JSON.stringify(config))
       out(`Set ${key} to ${value}`)
+    } else if (args.includes('Grep')) {
+      // The model's search, inside the corpus: steps, then the hits whose text holds the request.
+      const request = input.split('<<<REQUEST\n')[1]?.split('\nREQUEST>>>')[0] ?? ''
+      out({ type: 'system', subtype: 'init' })
+      out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: `${process.cwd()}/sessions.txt` } }] } })
+      out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Grep', input: { pattern: request } }] } })
+      // Stays until killed: with nothing left to wait on, Node would end the run on the top-level await below.
+      if (request.includes('hang')) {
+        setInterval(() => {}, 1_000)
+        return
+      }
+      if (request.includes('refuse')) {
+        out({ type: 'result', is_error: true, result: 'Not logged in' })
+        process.exit(0)
+      }
+      const hits = []
+      for (const name of fs.readdirSync(process.cwd())) {
+        if (!name.endsWith('.txt') || name === 'sessions.txt') continue
+        const id = name.slice(0, -4)
+        out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: `${process.cwd()}/${name}` } }] } })
+        for (const part of fs.readFileSync(name, 'utf8').split('\n## ').slice(1)) {
+          const [header, ...body] = part.split('\n')
+          if (body.join('\n').includes(request)) hits.push({ conversationId: id, uuid: header.split(' ')[0], reason: 'it says so' })
+        }
+      }
+      hits.push({ conversationId: 'invented', uuid: 'made-up', reason: 'never there' })
+      out({ type: 'result', is_error: false, result: `Here:\n\`\`\`json\n${JSON.stringify({ hits })}\n\`\`\`` })
     } else if (args.includes('--tools')) {
       out(`Improved: ${line.split('<<<DRAFT\n')[1]?.split('\nDRAFT>>>')[0] ?? ''} (${args.includes('--system-prompt') ? 'system' : 'bare'})`)
     }

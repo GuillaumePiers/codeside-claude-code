@@ -326,7 +326,7 @@ export const en = {
     },
     tokens: { label: 'Tokens today', hint: 'Spent today, across every project' },
     feedback: { label: 'Feedback button', hint: 'The bubble that opens the feedback screen - the menu keeps its own way in' },
-    thanks: { label: 'Heart', hint: 'A star, a review, a word to a friend, or a tip' },
+    thanks: { label: 'Heart', hint: 'A word to a friend' },
   },
 
   history: {
@@ -1360,16 +1360,9 @@ export const en = {
   thanks: {
     button: 'Enjoying the plugin? Say thanks',
     title: 'SAY THANKS',
-    star: 'Star on GitHub',
-    starSub: 'Helps other people find the plugin',
-    rate: 'Rate it on the plugin page',
-    rateSub: 'A review in the JetBrains Marketplace',
     share: 'Share with friends',
     shareSub: 'Copies a line about it and the link',
     shareCopied: 'Copied - paste it wherever you like',
-    /** The tip page: the author's Ko-fi, where the amount and once-or-monthly are chosen. */
-    tip: 'Leave a tip',
-    tipSub: 'On Ko-fi, once or monthly',
     /**
      * What lands in the clipboard. It is pasted into somebody else's chat under this person's name, so it
      * is written the way one writes to a friend rather than the way one writes an advertisement - and in
@@ -2067,21 +2060,17 @@ export const en = {
   feedback: {
     button: 'Want something changed?',
     lead:
-      "I build this plugin on my own, and it takes a large share of my Claude subscription and a lot of my time. So I no longer take requests and bug reports here. If you'd like something changed, there are two ways:",
+      'Codeside is developed in the open on GitLab. Found a bug, or missing something? Open an issue there - for a bug, copy the debug report below into it.',
     ways: {
-      tip: {
-        title: 'Support and ask',
-        body: "Tip on Ko-fi and write in the message what you'd like. I'll build it.",
-      },
-      code: {
-        title: 'Build it yourself',
-        body: "The code is open: make the change and open a pull request. I'll review it and may merge it.",
+      issue: {
+        title: 'Open an issue',
+        body: 'Describe the bug or the change you would like. The code is open too: merge requests are welcome.',
       },
     },
     thanks: 'Thank you for using the plugin',
     report: 'Debug report for this tab',
     reportNote: (tab: string): string =>
-      `For a pull request about a bug, or for when I ask. This is the whole report${tab ? ` for the tab ${tab}` : ''}, built here in your IDE from what the plugin itself saw: versions, the shape of the conversation and anything that failed - none of what was said. File names appear as short hashes.`,
+      `For an issue about a bug. This is the whole report${tab ? ` for the tab ${tab}` : ''}, built here in your editor from what Codeside itself saw: versions, the tab's settings, and the CLI's starts, exits and error output - none of what was said.`,
     building: 'Building it…',
     copy: 'Copy',
     copied: 'Copied',

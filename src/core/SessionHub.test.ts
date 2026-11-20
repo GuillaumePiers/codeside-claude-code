@@ -67,6 +67,96 @@ describe('SessionHub', () => {
     expect(find('commandHints')).toEqual({ type: 'commandHints', hints: {} })
   })
 
+  it('answers that the usage report is declined, whatever the page asks', async () => {
+    make().handle({ type: 'ready' })
+    await waitFor(() => find('init'))
+    expect(find('usageStats')).toEqual({ type: 'usageStats', consent: 'declined', lastSent: 0 })
+
+    posted = []
+    hub!.handle({ type: 'setUsageStats', granted: true })
+    hub!.handle({ type: 'usageStatsPreview' })
+    expect(find('usageStats')).toEqual({ type: 'usageStats', consent: 'declined', lastSent: 0 })
+    expect(find('usageStatsReport')).toEqual({ type: 'usageStatsReport', text: '' })
+  })
+
+  it('builds the debug report of a tab: versions and the process, none of what was said', async () => {
+    make({ ideName: 'Visual Studio Code', ideVersion: '1.99.0' })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'a secret sentence' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    hub!.handle({ type: 'feedbackOpen' })
+    hub!.handle({ type: 'feedbackReport', sessionId: 't1' })
+
+    const text = String((await waitFor(() => find('feedbackLog')))?.text)
+    expect(text).toContain('Codeside: 9.9.9')
+    expect(text).toContain('Editor: Visual Studio Code 1.99.0')
+    expect(text).toContain('Claude Code CLI: 9.8.7 (Claude Code)')
+    expect(text).toContain('Tab: t1')
+    expect(text).toContain('Conversation: fake-session-1')
+    expect(text).toMatch(/Z started$/m)
+    expect(text).not.toContain('a secret sentence')
+    expect(text).not.toContain('echo:')
+  })
+
+  it('searches the project, and the conversation of the tab, counting both', async () => {
+    const folder = path.join(home, 'projects', slugFor(project))
+    const said = (uuid: string, text: string, type = 'user') => ({ type, uuid, timestamp: '2026-11-20T10:00:00.000Z', message: { role: type, content: [{ type: 'text', text }] } })
+    make({ searchDir: path.join(home, 'search') })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    writeJsonl(path.join(folder, 'fake-session-1.jsonl'), [said('u1', 'the deepgram balance is hidden'), said('a1', 'An Owner key shows it', 'assistant')])
+    writeJsonl(path.join(folder, 'other.jsonl'), [said('u2', 'deepgram again'), { type: 'ai-title', aiTitle: 'Other talk' }])
+
+    hub!.handle({ type: 'search', id: 's1', sessionId: 't1', scope: 'project', query: 'deepgr' })
+    const everywhere = await waitFor(() => find('searchResults', (m) => m.id === 's1'))
+    expect(everywhere).toMatchObject({ counts: { chat: 1, project: 2, conversations: 2 }, total: 2, terms: [{ term: 'deepgram', paint: 6 }] })
+    const other = (everywhere.hits as Message[]).find((hit) => hit.conversationId === 'other')
+    expect(other).toMatchObject({ uuid: 'u2', speaker: 'you', title: 'Other talk', titleSource: 'llm', named: true, messages: 1, snippet: 'deepgram again', spans: [[0, 6]], text: 'deepgram again', truncated: false, length: 14 })
+
+    hub!.handle({ type: 'search', id: 's2', sessionId: 't1', scope: 'chat', query: 'deepgram' })
+    const inChat = await waitFor(() => find('searchResults', (m) => m.id === 's2'))
+    expect((inChat.hits as Message[]).map((hit) => hit.uuid)).toEqual(['u1'])
+    expect(inChat.total).toBe(1)
+    expect(fs.existsSync(path.join(home, 'search', slugFor(project), 'manifest.json'))).toBe(true)
+  })
+
+  it('asks a model to search the conversations: steps, its hits, and none it invented', async () => {
+    const folder = path.join(home, 'projects', slugFor(project))
+    writeJsonl(path.join(folder, 'conv-1.jsonl'), [
+      { type: 'user', uuid: 'u1', timestamp: '2026-11-20T10:00:00.000Z', message: { content: 'the frames for the marketplace page' } },
+      { type: 'ai-title', aiTitle: 'Marketplace frames' },
+    ])
+    make({ searchDir: path.join(home, 'search') })
+    hub!.handle({ type: 'searchAi', id: 'ai1', sessionId: 't1', query: 'marketplace' })
+
+    const answer = await waitFor(() => find('searchResults', (m) => m.id === 'ai1'))
+    expect(answer.error).toBeUndefined()
+    expect(answer.hits).toEqual([expect.objectContaining({ conversationId: 'conv-1', uuid: 'u1', title: 'Marketplace frames', reason: 'it says so' })])
+    expect(all('searchProgress').map((m) => [m.kind, m.subject])).toEqual([
+      ['list', ''],
+      ['grep', 'marketplace'],
+      ['read', 'Marketplace frames'],
+    ])
+  })
+
+  it('says why a model search failed, and drops a cancelled one', async () => {
+    make({ searchDir: path.join(home, 'search') })
+    hub!.handle({ type: 'searchAi', id: 'ai2', sessionId: 't1', query: 'refuse' })
+    expect(await waitFor(() => find('searchResults', (m) => m.id === 'ai2'))).toMatchObject({ hits: [], error: 'Not logged in' })
+
+    hub!.handle({ type: 'searchAi', id: 'ai3', sessionId: 't1', query: 'hang' })
+    await waitFor(() => find('searchProgress', (m) => m.id === 'ai3' && m.kind === 'grep'))
+    hub!.handle({ type: 'searchCancel', id: 'ai3' })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(find('searchResults', (m) => m.id === 'ai3')).toBeUndefined()
+
+    // Taken back before the corpus was even written: nothing starts.
+    hub!.handle({ type: 'searchAi', id: 'ai4', sessionId: 't1', query: 'marketplace' })
+    hub!.handle({ type: 'searchCancel', id: 'ai4' })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(find('searchProgress', (m) => m.id === 'ai4')).toBeUndefined()
+    expect(find('searchResults', (m) => m.id === 'ai4')).toBeUndefined()
+  })
+
   it('tells the page when the CLI is missing', async () => {
     make({ executable: path.join(home, 'no-such-claude') }).handle({ type: 'checkAuth' })
     expect(await waitFor(() => find('auth'))).toMatchObject({ installed: false, loggedIn: false })

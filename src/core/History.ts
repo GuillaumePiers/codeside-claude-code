@@ -59,7 +59,8 @@ export const transcriptFile = (workingDirectory: string, id: string): string | u
 /** Lines that look like a person's message on disk but were written by the CLI itself. */
 const SERVICE_CONTENT = ['"content":"<local-command-', '"content":"<task-notification>']
 
-const firstText = (payload: Record<string, unknown>): string => {
+/** The first line of a person's message, as a title: pasted context and image placeholders left out. */
+export const firstText = (payload: Record<string, unknown>): string => {
   const content = (payload.message as Record<string, unknown> | undefined)?.content
   let text = ''
   if (typeof content === 'string') text = content

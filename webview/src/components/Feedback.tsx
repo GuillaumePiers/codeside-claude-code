@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import s from './sideMenu.module.css'
 import shell from './shell.module.css'
 import { useT } from '../i18n'
-import { THANKS_LINKS } from './thanksLinks'
+import { ISSUES_URL } from './thanksLinks'
 
 /**
  * Asking the author for a change: a speech bubble beside the heart, and behind it a screen in the side
@@ -11,25 +11,22 @@ import { THANKS_LINKS } from './thanksLinks'
  * It used to be a form - a message, an address, files and a debug report, posted to a service that put
  * it in the author's Telegram. That stopped: the plugin is one person's work, it takes a large share of
  * that person's Claude subscription and time, and a box anybody can type into filled up faster than it
- * could be read. So the screen no longer takes a message. It names the two ways a change still gets in -
- * a tip on Ko-fi with the wish written in it, or a pull request to the repository - and leaves the rest
- * to the browser.
+ * could be read. So the screen no longer takes a message. It names the way a change still gets in and
+ * leaves the rest to the browser.
  *
  * Kept where the form was, under the same bubble and the same row of the menu, on purpose: that is where
  * somebody with a request goes looking, and the answer has to be found exactly there rather than in a
  * place they would never open.
  *
  * The debug report outlived the form. It is still built here, in the IDE, from what the plugin itself saw
- * (see FeedbackReport on the plugin's side), and still shown whole before anything is done with it - but
- * now it is copied rather than sent: into a pull request about a bug, or into a reply when the author asks
- * a person who tipped for a fix what happened.
+ * (see Feedback.ts on the extension's side), and still shown whole before anything is done with it - but
+ * now it is copied rather than sent, into an issue about a bug.
+ *
+ * Codeside: one way in, the project's issue tracker, instead of the original author's Ko-fi and GitHub.
  */
 
-/** The two ways in, as the cards show them. The addresses are the heart's own (see Thanks). */
-export const FEEDBACK_WAYS = [
-  { id: 'tip', url: THANKS_LINKS.tip },
-  { id: 'code', url: THANKS_LINKS.github },
-] as const
+/** The ways in, as the cards show them. */
+export const FEEDBACK_WAYS = [{ id: 'issue', url: ISSUES_URL }] as const
 
 export type FeedbackWay = (typeof FEEDBACK_WAYS)[number]['id']
 
@@ -84,19 +81,14 @@ const Bubble = () => (
   </svg>
 )
 
-/** The heart's own drawing: the tip card leads to the same page the heart's first entry does. */
+/** A solid heart, after the thanks under the card. */
 const HEART_PATH =
   'M8 14.3l-.9-.85C3.4 10.1 1 7.95 1 5.4A3.55 3.55 0 0 1 4.6 1.8c1.3 0 2.55.6 3.4 1.57A4.4 4.4 0 0 1 11.4 1.8A3.55 3.55 0 0 1 15 5.4c0 2.55-2.4 4.7-6.1 8.06z'
 
 const WAY_ICONS: Record<FeedbackWay, ReactNode> = {
-  tip: (
-    <svg viewBox="0 0 16 16" aria-hidden="true" width="15" height="15">
-      <path d={HEART_PATH} fill="currentColor" />
-    </svg>
-  ),
-  /* A pull request as GitHub draws one: a branch leaving a line and an arrow bringing it back. A code
+  /* A merge request as the forges draw one: a branch leaving a line and an arrow bringing it back. A code
      bracket would have said "the source" - the card is about handing a change over, not about reading. */
-  code: (
+  issue: (
     <svg
       viewBox="0 0 16 16"
       aria-hidden="true"
@@ -138,10 +130,10 @@ export const Feedback = ({ onOpenLink, onReport }: FeedbackProps) => {
           <button
             key={way.id}
             type="button"
-            className={`${s.way} ${way.id === 'tip' ? s.wayTip : s.wayCode}`}
+            className={`${s.way} ${s.wayCode}`}
             onClick={() => onOpenLink(way.url)}
           >
-            <span className={`${s.wayIcon} ${way.id === 'tip' ? s.wayIconTip : s.wayIconCode}`}>
+            <span className={`${s.wayIcon} ${s.wayIconCode}`}>
               {WAY_ICONS[way.id]}
             </span>
             <span className={s.wayText}>
@@ -170,8 +162,8 @@ export const Feedback = ({ onOpenLink, onReport }: FeedbackProps) => {
         </svg>
       </p>
 
-      {/* Last and quietest, under a hair of its own: most people who open this screen want one of the two
-          cards, and the report is a tool for the few who are writing about a bug - a line, not a third card,
+      {/* Last and quietest, under a hair of its own: most people who open this screen want the card above,
+          and the report is a tool for the few who are writing about a bug - a line, not a second card,
           and kept apart from the message so it does not read as part of it. */}
       <div className={s.wayFoot}>
         <button type="button" className={s.linkRow} onClick={onReport}>

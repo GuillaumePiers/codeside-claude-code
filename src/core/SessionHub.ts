@@ -6,7 +6,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { ClaudeProcess } from './ClaudeProcess'
-import { claudeHome, conversationFiles, listConversations, readPage, transcriptFile } from './History'
+import { claudeHome, conversationFiles, listConversations, readPage, slugFor, transcriptFile } from './History'
 import { scanCommands } from './Commands'
 import { Plugins } from './Plugins'
 import { FORK_WHOLE, type ForkOrigin, inheritedUuids, resolveFork, seamEvent } from './Fork'
@@ -16,6 +16,11 @@ import { ALLOW_BYPASS_FLAG, runCli, supportsFlag } from './CliHelp'
 import { type Entry as ConfigEntry, commandFor, parseCatalog, settingsOf } from './ClaudeConfig'
 import { BUILT_IN_INSTRUCTIONS, improvePrompt } from './Improver'
 import { agentTranscript } from './Agents'
+import { DebugTrail, debugReport } from './Feedback'
+import { SearchIndex, transcriptsOf } from './search/SearchIndex'
+import { snippetAround, type Hit } from './search/TextIndex'
+import { AiRuns } from './search/AiRuns'
+import { aiSearch } from './search/AiSearch'
 import { type PanelKeyName, panelKeysMessage } from './PanelKeys'
 import {
   SETTING_SOURCES_FLAG,
@@ -78,6 +83,12 @@ export interface HubOptions {
   picturesDir?: string
   /** The editor's name, shown under a shared picture of the statistics. */
   ideName?: string
+  /** The editor's version, for the debug report. */
+  ideVersion?: string
+  /** Where the search keeps its copy of each project's words (a folder per project inside); memory only when absent. */
+  searchDir?: string
+  /** How long after the start the search index is first built, in the background. */
+  searchWarmUpMs?: number
   /**
    * Where this project's open tabs and drafts are kept between restarts (VSCode's workspaceState), so
    * they come back when the project is opened again.
@@ -181,6 +192,21 @@ const stateOf = ({ id, title, conversationId, model, effort, mode, parentId, gro
   ...(parentId ? { parentId, groupId, depth, quote, fork } : {}),
 })
 
+/** How many hits a list is worth, and how much of a message travels with its hit. */
+const SEARCH_LIMIT = 50
+const SEARCH_TEXT_LIMIT = 3_000
+/** Late enough not to compete with the opening of the project, early enough to be done before anybody searches. */
+const SEARCH_WARM_UP_MS = 20_000
+const ERROR_LIMIT = 160
+
+/** The CLI can be verbose when it is unhappy; the strip above the results has room for one line. */
+const shortError = (message: string): string => {
+  const line = message.split('\n').map((l) => l.trim()).find((l) => l) ?? 'The search failed.'
+  return line.length > ERROR_LIMIT ? `${line.slice(0, ERROR_LIMIT)}…` : line
+}
+
+const USAGE_DECLINED = { type: 'usageStats', consent: 'declined', lastSent: 0 } as const
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** The seam put back where a born fork's own part begins: after the line it was cut at. */
@@ -216,6 +242,12 @@ export class SessionHub {
   private modelsAsked = false
   private filesSentAt = 0
   private readonly closed = new ClosedTabs()
+  private readonly trail = new DebugTrail()
+  private searchIndexOf?: SearchIndex
+  /** The model's searches under way, by request: a cancel may come before the process does. */
+  private readonly aiRuns = new AiRuns<() => void>((stop) => stop())
+  private readonly searchWarmUp: NodeJS.Timeout
+  private cliVersion?: Promise<string>
   /** Tabs whose conversation is being cut: what is queued waits for the answer. */
   private readonly rewinding = new Set<string>()
   private readonly pictures: Pictures
@@ -228,6 +260,13 @@ export class SessionHub {
 
   constructor(private readonly options: HubOptions) {
     this.settings = new Settings(options.store)
+    // The first build reads every transcript of the project: paid in the background, not at the first keystroke.
+    this.searchWarmUp = setTimeout(() => {
+      this.searchIndex()
+        .refresh({ force: true })
+        .catch((error: unknown) => options.log(`search: warm-up failed: ${String(error)}`))
+    }, options.searchWarmUpMs ?? SEARCH_WARM_UP_MS)
+    this.searchWarmUp.unref()
     this.executable = options.executable
     this.ledger = new StatsLedger(options.statsFile, options.log)
     this.tokens = new TranscriptTokens(this.ledger, () => path.join(claudeHome(), 'projects'))
@@ -487,6 +526,28 @@ export class SessionHub {
           typeof message.column === 'number' ? message.column : undefined,
         )
         return
+      // Codeside never sends a usage report: the answer stays "declined" whatever the page says.
+      case 'setUsageStats':
+        this.options.post(USAGE_DECLINED)
+        return
+      case 'usageStatsPreview':
+        this.options.post({ type: 'usageStatsReport', text: '' })
+        return
+      case 'search':
+        void this.find(message)
+        return
+      case 'searchAi':
+        void this.ask(message)
+        return
+      case 'searchCancel':
+        this.aiRuns.cancel(str(message.id))
+        return
+      case 'feedbackOpen':
+        void this.readCliVersion()
+        return
+      case 'feedbackReport':
+        void this.sendDebugReport(sessionId)
+        return
       case 'openExternal':
         this.options.editor?.openExternal(str(message.url))
         return
@@ -645,6 +706,8 @@ export class SessionHub {
 
   dispose(): void {
     this.disposed = true
+    clearTimeout(this.searchWarmUp)
+    this.aiRuns.stopAll()
     for (const tab of this.tabs.values()) tab.process?.kill()
     this.tabs.clear()
     this.stats.dispose()
@@ -667,6 +730,7 @@ export class SessionHub {
         improve: { instructions: this.settings.value.improveInstructions ?? '', builtIn: BUILT_IN_INSTRUCTIONS },
       },
       { type: 'auth', ...auth },
+      USAGE_DECLINED,
       this.themeMessage(),
       this.typographyMessage(),
       { type: 'locale', language: this.settings.value.language ?? '', ideLanguage: this.ideLanguage() },
@@ -687,6 +751,157 @@ export class SessionHub {
     void this.sendFiles(true)
     void this.readFlags().then(() => this.sendModeAvailability())
     if (auth.loggedIn) void this.refreshModels()
+  }
+
+  // --- Search ------------------------------------------------------------------
+
+  private searchIndex(): SearchIndex {
+    this.searchIndexOf ??= new SearchIndex(
+      this.options.searchDir ? path.join(this.options.searchDir, slugFor(this.options.cwd)) : undefined,
+      () => transcriptsOf(this.options.cwd),
+      this.options.log,
+    )
+    return this.searchIndexOf
+  }
+
+  /** A typed search, in the tab's conversation or the whole project; both scopes are counted either way. */
+  private async find(message: Message): Promise<void> {
+    const id = str(message.id)
+    if (!id) return
+    const onlyThatChat = str(message.scope) === 'chat'
+    const conversation = this.tabs.get(str(message.sessionId))?.conversationId
+    const index = this.searchIndex()
+    try {
+      await index.refresh()
+      const found = index.search(str(message.query), {
+        conversation,
+        onlyThatChat,
+        limit: SEARCH_LIMIT,
+        matchCase: message.matchCase === true,
+        wholeWords: message.wholeWords === true,
+      })
+      this.options.post({
+        type: 'searchResults',
+        id,
+        hits: found.hits.map((hit) => this.hitMessage(index, hit)),
+        terms: found.terms,
+        counts: { chat: found.chatTotal, project: found.total, conversations: found.conversations },
+        total: onlyThatChat ? found.chatTotal : found.total,
+      })
+    } catch (error) {
+      this.options.log(`search failed: ${String(error)}`)
+      this.options.post({ type: 'searchResults', id, hits: [], terms: [], error: `The search failed: ${error instanceof Error ? error.message : String(error)}` })
+    }
+  }
+
+  /** A described search: a model reads the conversations as text and names the messages it means. */
+  private async ask(message: Message): Promise<void> {
+    const id = str(message.id)
+    if (!id) return
+    const runs = this.aiRuns
+    runs.asked(id)
+    const failed = (error: string): void =>
+      this.options.post({ type: 'searchResults', id, hits: [], terms: [], error: shortError(error) })
+    const index = this.searchIndex()
+    let corpus: string
+    try {
+      await index.refresh({ force: true })
+      corpus = index.corpus()
+    } catch (error) {
+      this.options.log(`search: the corpus could not be written: ${String(error)}`)
+      if (!runs.finished(id)) failed('The conversations could not be prepared for the search.')
+      return
+    }
+    // Taken back while the corpus was being written: never started, never paid for.
+    if (runs.isCancelled(id)) {
+      runs.finished(id)
+      return
+    }
+    await aiSearch({
+      executable: this.executable,
+      corpus,
+      query: str(message.query),
+      settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
+      onStarted: (stop) => runs.started(id, stop),
+      onStep: (step) => {
+        if (runs.isCancelled(id)) return
+        // A conversation is named by its title: its id tells nobody anything.
+        const subject = step.kind === 'read' ? index.titleOf(step.subject) : step.subject
+        this.options.post({ type: 'searchProgress', id, kind: step.kind, subject })
+      },
+      onError: (error) => {
+        if (!runs.finished(id)) failed(error)
+      },
+      onResult: (picked) => {
+        if (runs.finished(id)) return
+        // The model names a message, the index says what it is: one it cannot find was invented.
+        const hits = picked.flatMap((hit) => {
+          const found = index.lookup(hit.conversation, hit.uuid)
+          if (!found) return []
+          const { snippet, spans } = snippetAround(found.text, new Map())
+          return [this.hitMessage(index, { message: found, score: 0, snippet, spans }, hit.reason)]
+        })
+        this.options.post({ type: 'searchResults', id, hits, terms: [], total: hits.length })
+      },
+    })
+  }
+
+  private hitMessage(index: SearchIndex, hit: Hit, reason?: string): Message {
+    const { message } = hit
+    const titleSource = index.titleSourceOf(message.conversation)
+    return {
+      conversationId: message.conversation,
+      uuid: message.uuid,
+      speaker: message.speaker,
+      at: message.at,
+      title: index.titleOf(message.conversation),
+      named: titleSource !== 'heuristic',
+      titleSource,
+      messages: index.messagesIn(message.conversation),
+      snippet: hit.snippet,
+      spans: hit.spans,
+      text: message.text.slice(0, SEARCH_TEXT_LIMIT),
+      truncated: message.text.length > SEARCH_TEXT_LIMIT,
+      length: message.text.length,
+      ...(reason ? { reason } : {}),
+    }
+  }
+
+  // --- Feedback ------------------------------------------------------------------
+
+  private readCliVersion(): Promise<string> {
+    this.cliVersion ??= runCli(this.executable, ['--version'], this.options.cwd, '', 10_000).then((run) => {
+      if (!run.ok) this.cliVersion = undefined
+      return run.ok ? run.stdout.trim() : ''
+    })
+    return this.cliVersion
+  }
+
+  private async sendDebugReport(sessionId: string): Promise<void> {
+    const tab = this.tabs.get(sessionId)
+    const editor = [this.options.ideName, this.options.ideVersion].filter(Boolean).join(' ')
+    const text = debugReport({
+      extensionVersion: this.options.version,
+      editor,
+      cliVersion: await this.readCliVersion(),
+      generatedAt: new Date(),
+      tab: tab
+        ? {
+            id: tab.id,
+            conversationId: tab.conversationId,
+            model: tab.model,
+            effort: tab.effort,
+            mode: tab.mode,
+            fast: tab.fast,
+            forked: tab.fork !== undefined,
+            status: tab.status,
+            processAlive: tab.process !== undefined,
+            queued: this.queue.of(sessionId).length,
+          }
+        : undefined,
+      trail: this.trail.lines(sessionId),
+    })
+    this.options.post({ type: 'feedbackLog', text })
   }
 
   // --- What the panel needs to know about the CLI and the project -------------------
@@ -1612,6 +1827,7 @@ export class SessionHub {
     if (tab) this.keepClosed(tab)
     tab?.process?.kill()
     this.tabs.delete(sessionId)
+    this.trail.forget(sessionId)
     this.queue.clear(sessionId)
     this.stats.noteSessionClosed(sessionId)
     delete this.drafts[sessionId]
@@ -1622,6 +1838,7 @@ export class SessionHub {
 
   private start(tab: Tab): ClaudeProcess {
     this.options.log(`starting claude for ${tab.id}`)
+    this.trail.note(tab.id, `started${tab.conversationId ? ' (resume)' : ''}`)
     const process = new ClaudeProcess({
       executable: this.executable,
       cwd: this.options.cwd,
@@ -1636,9 +1853,13 @@ export class SessionHub {
       env: fileCheckpointing(this.options.cwd, this.settingSources()) ? { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' } : undefined,
       allowBypass: this.flags.allowBypass,
       onEvent: (event) => this.onEvent(tab, event),
-      onStderr: (text) => this.options.log(`claude stderr (${tab.id}): ${text.trim()}`),
+      onStderr: (text) => {
+        this.options.log(`claude stderr (${tab.id}): ${text.trim()}`)
+        this.trail.note(tab.id, `stderr: ${text.trim()}`)
+      },
       onExit: (code) => {
         this.options.log(`claude exited (${tab.id}) with ${code}`)
+        this.trail.note(tab.id, `exited with ${code}`)
         // A process we replaced on purpose has already been forgotten; only report the live one.
         if (tab.process !== process) return
         tab.process = undefined
