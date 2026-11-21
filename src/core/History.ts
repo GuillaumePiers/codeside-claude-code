@@ -112,12 +112,12 @@ const scan = (file: string): { title: string; messages: number; aiTitle?: string
   return { title, messages, aiTitle, customTitle }
 }
 
-/** The project's conversations, newest first. */
-export const listConversations = (workingDirectory: string, limit = 40): HistoryEntry[] => {
+/** The project's conversations, newest first; [hidden] ones (a scenario run's) are left out. */
+export const listConversations = (workingDirectory: string, limit = 40, hidden: Set<string> = new Set()): HistoryEntry[] => {
   const files = projectDirectories(workingDirectory).flatMap((dir) =>
     fs
       .readdirSync(dir)
-      .filter((name) => name.endsWith('.jsonl'))
+      .filter((name) => name.endsWith('.jsonl') && !hidden.has(name.slice(0, -'.jsonl'.length)))
       .map((name) => {
         const file = path.join(dir, name)
         return { file, id: name.slice(0, -'.jsonl'.length), mtime: fs.statSync(file).mtimeMs }

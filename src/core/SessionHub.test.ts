@@ -2,11 +2,14 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeClaude, tempDir, waitFor, writeJsonl } from './__fixtures__/fakeClaude'
+import { runCli } from './CliHelp'
 import { slugFor } from './History'
+import { RunStore } from './scenarios/RunStore'
 import { type HubOptions, type SavedTabs, SessionHub } from './SessionHub'
 import type { SettingsData } from './Settings'
 
 type Message = Record<string, unknown>
+const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 
 describe('SessionHub', () => {
   let home: string
@@ -39,6 +42,7 @@ describe('SessionHub', () => {
       cwd: project,
       executable: fakeClaude(),
       version: '9.9.9',
+      accountsDir: path.join(home, 'codeside'),
       // The page receives batches as arrays; tests read them flat.
       post: (message) => {
         if (hub === created) posted.push(...(Array.isArray(message) ? (message as Message[]) : [message as Message]))
@@ -155,6 +159,435 @@ describe('SessionHub', () => {
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect(find('searchProgress', (m) => m.id === 'ai4')).toBeUndefined()
     expect(find('searchResults', (m) => m.id === 'ai4')).toBeUndefined()
+  })
+
+  it("handles a mod's lines: drops the redraws, keeps its states, adds its commands, draws its question", async () => {
+    make()
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'mods' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).subtype === 'acc_mod_question'))
+    const subtypes = all('agent').map((m) => (m.event as Message).subtype)
+    expect(subtypes).not.toContain('ui_invalidate')
+    expect(subtypes).not.toContain('commands_changed')
+    expect(subtypes).toEqual(expect.arrayContaining(['ui_status', 'ui_panes', 'ui_toast', 'ui_log']))
+    expect(find('addedCommands')).toEqual({ type: 'addedCommands', hints: { replay: { description: 'Replay the last turn', argumentHint: '<turn>' } } })
+    expect(find('agent', (m) => (m.event as Message).subtype === 'acc_mod_question')?.event).toMatchObject({
+      tool_use_id: 'toolu_plugin_1',
+      input: { questions: [expect.objectContaining({ question: 'Pick one' })] },
+    })
+
+    // A page that reloads is handed what the mods have standing - not the toast, not the log.
+    posted = []
+    hub!.handle({ type: 'ready' })
+    await waitFor(() => find('init'))
+    expect(all('agent').filter((m) => !m.replay).map((m) => (m.event as Message).subtype)).toEqual(['ui_status', 'ui_panes'])
+    expect(find('addedCommands')).toBeDefined()
+
+    // The question is answered the way any question is.
+    hub!.handle({ type: 'askAnswer', sessionId: 't1', id: 'toolu_plugin_1', answers: { 'Pick one': 'Red' } })
+    expect(find('askResolved')).toEqual({ type: 'askResolved', sessionId: 't1', id: 'toolu_plugin_1', outcome: 'answered' })
+    await waitFor(() => find('agent', (m) => ((m.event as { message?: { content?: { text?: string }[] } }).message?.content?.[0]?.text ?? '').startsWith('mod answered')))
+
+    // The tab closed: its mods' commands leave the hint.
+    posted = []
+    hub!.handle({ type: 'closeSession', sessionId: 't1' })
+    expect(find('addedCommands')).toEqual({ type: 'addedCommands', hints: {} })
+  })
+
+  it('clears what the mods had standing when their process ends', async () => {
+    make()
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'mods' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).subtype === 'acc_mod_question'))
+    posted = []
+    hub!.handle({ type: 'kill', sessionId: 't1' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).subtype === 'ui_panes'))
+    expect(all('agent').map((m) => m.event)).toEqual(
+      expect.arrayContaining([
+        { type: 'system', subtype: 'ui_status', plugin: 'probe', text: null },
+        { type: 'system', subtype: 'ui_panes', panes: [] },
+      ]),
+    )
+  })
+
+  it('tells the page which side the panel stands on', async () => {
+    let side: 'left' | 'right' | 'bottom' = 'left'
+    make({ editor: { isDark: () => true, language: () => 'en', monoFamily: () => '', snapshot: () => undefined, dockSide: () => side } as unknown as HubOptions['editor'] })
+    hub!.handle({ type: 'ready' })
+    expect(await waitFor(() => find('dockAnchor'))).toEqual({ type: 'dockAnchor', anchor: 'left' })
+    side = 'right'
+    hub!.dockChanged()
+    expect(all('dockAnchor').at(-1)).toEqual({ type: 'dockAnchor', anchor: 'right' })
+  })
+
+  describe('Claude accounts', () => {
+    const savedHome = process.env.FAKE_CLAUDE_HOME
+    afterEach(() => {
+      if (savedHome === undefined) delete process.env.FAKE_CLAUDE_HOME
+      else process.env.FAKE_CLAUDE_HOME = savedHome
+    })
+
+    /** A terminal that runs what it is given at once, as the person would type their way through the sign-in. */
+    const withTerminal = (): HubOptions['editor'] =>
+      ({
+        isDark: () => true,
+        language: () => 'en',
+        monoFamily: () => '',
+        snapshot: () => undefined,
+        saveAll: () => Promise.resolve(),
+        isAway: () => false,
+        runInTerminal: async (_name: string, command: string, args: string[], env?: Record<string, string>) => {
+          await runCli(command, args, project, '', 10_000, env)
+        },
+      }) as unknown as HubOptions['editor']
+
+    const accountsOf = (): Message | undefined => posted.filter((m) => m.type === 'accounts').at(-1)
+
+    it('adds an account in a terminal, and new conversations run on it', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ editor: withTerminal(), accountPollMs: 20 })
+      hub!.handle({ type: 'accountList' })
+      await waitFor(() => (accountsOf()?.capability ? true : undefined))
+      expect(accountsOf()).toMatchObject({ capability: 'supported', current: '', accounts: [{ id: '', isDefault: true, email: 'someone@example.com', health: 'present' }] })
+
+      hub!.handle({ type: 'accountAdd' })
+      await waitFor(() => (accountsOf()?.current ? true : undefined))
+      const listed = accountsOf()!
+      const added = (listed.accounts as Message[])[1]
+      expect(added).toMatchObject({ email: 'second@example.com', plan: 'max' })
+      expect(added.pending).toBeUndefined()
+      expect(listed.current).toBe(added.id)
+      expect(fs.readdirSync(path.join(home, 'codeside', 'accounts'))).toHaveLength(1)
+
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      const init = await waitFor(() => find('agent', (m) => (m.event as Message).subtype === 'init'))
+      expect((init.event as Message).fake_account).toBe('second@example.com')
+      expect(find('account')).toEqual({ type: 'account', sessionId: 't1', accountId: added.id })
+
+      // Back to the CLI's own sign-in: the next new conversation runs on it.
+      hub!.handle({ type: 'accountUse', id: '' })
+      hub!.handle({ type: 'prompt', sessionId: 't2', id: 'p2', text: 'hello' })
+      const second = await waitFor(() => find('agent', (m) => m.sessionId === 't2' && (m.event as Message).subtype === 'init'))
+      expect((second.event as Message).fake_account).toBe('someone@example.com')
+
+      hub!.handle({ type: 'accountRename', id: str(added.id), alias: 'Work' })
+      expect((accountsOf()!.accounts as Message[])[1]).toMatchObject({ alias: 'Work' })
+      hub!.handle({ type: 'accountForget', id: str(added.id) })
+      expect((accountsOf()!.accounts as Message[]).map((a) => a.id)).toEqual([''])
+      expect(fs.readdirSync(path.join(home, 'codeside', 'accounts'))).toEqual([])
+    })
+
+    /** Signs a second account in through the screen; it becomes the one in use, being the first added. */
+    const addAccount = async (): Promise<string> => {
+      hub!.handle({ type: 'accountAdd' })
+      await waitFor(() => (accountsOf()?.current ? true : undefined))
+      return str(accountsOf()!.current)
+    }
+    const initOf = (sessionId: string, after = 0): Message | undefined =>
+      posted.slice(after).find((m) => m.type === 'agent' && m.sessionId === sessionId && (m.event as Message).subtype === 'init')
+
+    it('moves a quiet tab onto the account chosen: its process goes, the next message resumes on the new one', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      const argsFile = path.join(home, 'args.jsonl')
+      process.env.FAKE_CLAUDE_ARGS = argsFile
+      try {
+        make({ editor: withTerminal(), accountPollMs: 20 })
+        hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+        await waitFor(() => find('status', (m) => m.sessionId === 't1' && m.state === 'idle'))
+        writeJsonl(path.join(home, 'projects', slugFor(project), 'fake-session-1.jsonl'), [{ type: 'user', uuid: 'u1', message: { content: 'hello' } }])
+
+        const id = await addAccount()
+        expect(await waitFor(() => find('processReplaced', (m) => m.sessionId === 't1'))).toEqual({ type: 'processReplaced', sessionId: 't1' })
+        expect(find('turnStopped')).toBeUndefined()
+
+        const before = posted.length
+        hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: 'again' })
+        const init = await waitFor(() => initOf('t1', before))
+        expect((init.event as Message).fake_account).toBe('second@example.com')
+        expect(posted.slice(before).find((m) => m.type === 'account')).toEqual({ type: 'account', sessionId: 't1', accountId: id })
+        const launches = fs.readFileSync(argsFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as string[]).filter((args) => args[0] === '--print' && !args.includes('--safe-mode'))
+        expect(launches.at(-1)).toEqual(expect.arrayContaining(['--resume', 'fake-session-1']))
+      } finally {
+        delete process.env.FAKE_CLAUDE_ARGS
+      }
+    })
+
+    it('stops a turn under way to move it, and its queued message goes to the new process', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ editor: withTerminal(), accountPollMs: 20 })
+      await addAccount()
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'very slow turn' })
+      await waitFor(() => initOf('t1'))
+      hub!.handle({ type: 'queuePrompt', sessionId: 't1', id: 'q1', text: 'after the move' })
+
+      const before = posted.length
+      hub!.handle({ type: 'accountUse', id: '' })
+      expect(find('turnStopped')).toEqual({ type: 'turnStopped', sessionId: 't1', reason: 'account' })
+      await waitFor(() => posted.slice(before).find((m) => m.type === 'processReplaced'))
+      const init = await waitFor(() => initOf('t1', before))
+      expect((init.event as Message).fake_account).toBe('someone@example.com')
+    })
+
+    it('takes down a turn that will not stop, once its time is up', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ editor: withTerminal(), accountPollMs: 20, accountMoveDeadlineMs: 100 })
+      await addAccount()
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'very slow stubborn turn' })
+      await waitFor(() => initOf('t1'))
+      const before = posted.length
+      hub!.handle({ type: 'accountUse', id: '' })
+      await waitFor(() => posted.slice(before).find((m) => m.type === 'processReplaced'))
+      expect(posted.slice(before).find((m) => m.type === 'status' && m.sessionId === 't1')).toMatchObject({ state: 'idle' })
+    })
+
+    it('leaves a tab already on the chosen account alone', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ editor: withTerminal(), accountPollMs: 20 })
+      await addAccount()
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      await waitFor(() => find('status', (m) => m.sessionId === 't1' && m.state === 'idle'))
+      const before = posted.length
+      hub!.handle({ type: 'accountUse', id: str(accountsOf()!.current) })
+      expect(posted.slice(before).find((m) => m.type === 'processReplaced' || m.type === 'turnStopped')).toBeUndefined()
+    })
+
+    it("gives each account its own figures, and a turn asks for its account's", async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ editor: withTerminal(), accountPollMs: 20, accountUsageGapMs: 50 })
+      const id = await addAccount()
+      hub!.handle({ type: 'accountList' })
+      await waitFor(() => (all('usage').some((m) => m.account === id) && all('usage').some((m) => m.account === '') ? true : undefined), 10_000)
+      expect(all('usage').find((m) => m.account === '')).toMatchObject({ session: { percent: 42 } })
+      expect(all('usage').find((m) => m.account === id)).toMatchObject({ session: { percent: 77 }, week: { percent: 12 } })
+
+      posted = []
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      expect(await waitFor(() => find('usage', (m) => m.account === id), 10_000)).toMatchObject({ session: { percent: 77 } })
+      expect(fs.existsSync(path.join(home, 'codeside', 'usage', id))).toBe(true)
+    })
+
+    const carryOnOf = (sessionId: string, after = 0): Message | undefined =>
+      posted.slice(after).find((m) => m.type === 'promptEcho' && m.sessionId === sessionId && m.auto)
+
+    it('carries on by itself a turn stopped to move it, before the queued message', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ editor: withTerminal(), accountPollMs: 20 })
+      await addAccount()
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'very slow turn' })
+      await waitFor(() => initOf('t1'))
+      hub!.handle({ type: 'queuePrompt', sessionId: 't1', id: 'q1', text: 'after the move' })
+      hub!.handle({ type: 'accountUse', id: '' })
+
+      const echo = await waitFor(() => carryOnOf('t1'))
+      expect(echo).toMatchObject({ auto: 'accountSwitch' })
+      expect(str(echo.text)).toMatch(/^<panel-carry-on reason="accountSwitch">The interruption above was an automatic switch/)
+      // The queued message goes after the carry-on's turn, not with it.
+      const queued = await waitFor(() => find('promptEcho', (m) => m.id === 'q1'))
+      expect(posted.indexOf(queued)).toBeGreaterThan(posted.indexOf(echo))
+    })
+
+    it('waits out a limit, holds the queue meanwhile, and carries on at once on another account', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ editor: withTerminal(), accountPollMs: 20 })
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'limit me' })
+      const wait = await waitFor(() => find('carryOnWait', (m) => m.sessionId === 't1'))
+      expect(Number(wait.until)).toBeGreaterThan(Date.now() + 3_500_000)
+      expect(wait.guess).toBeUndefined()
+
+      hub!.handle({ type: 'queuePrompt', sessionId: 't1', id: 'q1', text: 'later' })
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(find('promptEcho', (m) => m.id === 'q1')).toBeUndefined()
+
+      // "Don't carry on": the screen loses the wait, the queue still waits for the reset.
+      hub!.handle({ type: 'cancelCarryOn', sessionId: 't1' })
+      expect(all('carryOnWait').at(-1)).toEqual({ type: 'carryOnWait', sessionId: 't1' })
+      expect(find('promptEcho', (m) => m.id === 'q1')).toBeUndefined()
+
+      // A new account: the work goes on there at once, in the limit's words.
+      hub!.handle({ type: 'prompt', sessionId: 't2', id: 'p2', text: 'limit me' })
+      await waitFor(() => find('carryOnWait', (m) => m.sessionId === 't2'))
+      await addAccount()
+      const echo = await waitFor(() => carryOnOf('t2'))
+      expect(str(echo.text)).toContain('has since moved to another account')
+    })
+
+    it('carries on after a restart only when background agents were lost', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ editor: withTerminal(), accountPollMs: 20 })
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'agents' })
+      hub!.handle({ type: 'prompt', sessionId: 't2', id: 'p2', text: 'hello' })
+      await waitFor(() => (all('status').filter((m) => m.state === 'idle').length >= 2 ? true : undefined))
+      await addAccount()
+      const echo = await waitFor(() => carryOnOf('t1'))
+      expect(echo).toMatchObject({ auto: 'restart' })
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(carryOnOf('t2')).toBeUndefined()
+    })
+
+    it('forgets what was owed when somebody speaks', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make()
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'limit me' })
+      await waitFor(() => find('carryOnWait', (m) => m.sessionId === 't1' && m.until !== undefined))
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: 'hello' })
+      expect(all('carryOnWait').at(-1)).toEqual({ type: 'carryOnWait', sessionId: 't1' })
+    })
+
+    it('says why an account could not be added, and never runs a turn on a drawer that is gone', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ accountPollMs: 20 })
+      hub!.handle({ type: 'accountAdd' })
+      expect(await waitFor(() => find('accountOutcome'))).toEqual({ type: 'accountOutcome', code: 'no-terminal' })
+
+      // A registry naming a drawer that is not there any more.
+      const missing = path.join(home, 'codeside', 'accounts', 's-gone')
+      fs.mkdirSync(path.join(home, 'codeside'), { recursive: true })
+      fs.writeFileSync(
+        path.join(home, 'codeside', 'accounts.json'),
+        JSON.stringify({ version: 1, current: 'acc1', defaultEmail: '', defaultPlan: '', defaultAlias: '', accounts: [{ id: 'acc1', storeDir: missing, email: 'x@y.z', orgUuid: 'o', plan: 'pro', alias: '', addedAt: 1 }] }),
+      )
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      expect(await waitFor(() => find('error', (m) => m.sessionId === 't1'))).toMatchObject({ message: expect.stringContaining('cannot be reached') as string })
+      expect(find('agent')).toBeUndefined()
+    })
+  })
+
+  it('keeps the scenarios on their shelves and answers the screen', () => {
+    make()
+    hub!.handle({ type: 'scenarios' })
+    expect(find('scenarios')).toEqual({ type: 'scenarios', scenarios: [], runs: [], schedules: [], canShare: true })
+
+    hub!.handle({ type: 'scenarioSave', scope: 'project', scenario: { name: 'Round', stages: [], inputs: [] } })
+    const saved = find('scenarioSaved')!.scenario as Message
+    expect(saved).toMatchObject({ name: 'Round', scope: 'project' })
+    expect(fs.existsSync(path.join(project, '.claude', 'scenarios', `${str(saved.id)}.json`))).toBe(true)
+    expect((all('scenarios').at(-1)!.scenarios as Message[]).map((s) => s.name)).toEqual(['Round'])
+
+    hub!.handle({ type: 'scenarioDuplicate', id: str(saved.id), scope: 'project' })
+    hub!.handle({ type: 'scenarioPlace', id: str(saved.id), from: 'project', to: 'user', before: '' })
+    expect((all('scenarios').at(-1)!.scenarios as Message[]).map((s) => [s.name, s.scope])).toEqual([['Round copy', 'project'], ['Round', 'user']])
+    expect(fs.existsSync(path.join(home, 'scenarios', `${str(saved.id)}.json`))).toBe(true)
+
+    hub!.handle({ type: 'scenarioFetch', id: str(saved.id), scope: 'user' })
+    expect(find('scenarioFetched')).toMatchObject({ id: saved.id, scope: 'user', scenario: { name: 'Round' } })
+    hub!.handle({ type: 'scenarioDelete', id: 'nobody', scope: 'user' })
+    expect(find('scenarioOutcome')).toEqual({ type: 'scenarioOutcome', ok: false, code: 'scenarioNotDeleted' })
+  })
+
+  it('lists the runs kept on the disk, opens one, reads a step, and keeps its conversations out of the history', async () => {
+    const folder = path.join(home, 'projects', slugFor(project))
+    const said = (uuid: string, text: string) => ({ type: 'user', uuid, timestamp: '2026-11-20T10:00:00.000Z', message: { role: 'user', content: text } })
+    writeJsonl(path.join(folder, 'card-conv.jsonl'), [said('u1', 'the card worked on the needle')])
+    writeJsonl(path.join(folder, 'mine.jsonl'), [said('u2', 'my own needle')])
+    const runs = new RunStore(path.join(home, 'codeside'), project)
+    const record = {
+      id: 'r1', scenarioId: 's1', scenarioName: 'Round', scope: 'project', startedAt: 1, finishedAt: 2, state: 'done', runFrom: '', inputs: {}, total: 1,
+      headConversationId: 'head-conv', notes: [], question: null, failure: '', error: '', cost: 0, tokens: 0,
+      snapshot: { version: 1, id: 's1', name: 'Round', createdAt: 0, updatedAt: 0, inputs: [], scope: 'project', head: { briefing: '', model: '', effort: '', permissionMode: 'default', onQuestion: 'head', retries: 2 }, stages: [] },
+      steps: [{ key: 'k', cardId: 'c', stageId: 's', pass: 1, title: 'Card', state: 'done', conversationId: 'card-conv', startedAt: 1, finishedAt: 2, slots: {}, prompt: '', said: '', summary: '', nudges: [], verdict: 'done', verdictReason: '', handoff: '', failure: '', error: '', cost: 0, tokens: 0 }],
+    }
+    runs.keep(record as unknown as Parameters<RunStore['keep']>[0])
+    make({ searchDir: path.join(home, 'search') })
+
+    hub!.handle({ type: 'scenarios' })
+    expect((find('scenarios')!.runs as Message[]).map((r) => r.id)).toEqual(['r1'])
+    hub!.handle({ type: 'scenarioOpen', runId: 'r1' })
+    expect(find('scenarioRun')).toMatchObject({ run: { id: 'r1', state: 'done' } })
+    hub!.handle({ type: 'scenarioLog', runId: 'r1', key: 'k', conversationId: 'card-conv' })
+    const log = find('scenarioLog')!
+    expect([log.found, (log.events as Message[]).length]).toEqual([true, 1])
+    hub!.handle({ type: 'scenarioRunStar', runId: 'r1', starred: true })
+    expect((all('scenarios').at(-1)!.runs as Message[])[0]?.starred).toBe(true)
+
+    hub!.handle({ type: 'history' })
+    const history = await waitFor(() => find('history'))
+    expect((history.conversations as Message[]).map((h) => h.id)).toEqual(['mine'])
+    hub!.handle({ type: 'search', id: 'q', sessionId: 't1', scope: 'project', query: 'needle' })
+    const found = await waitFor(() => find('searchResults'))
+    expect((found.hits as Message[]).map((h) => h.conversationId)).toEqual(['mine'])
+
+    hub!.handle({ type: 'scenarioRunDelete', runId: 'r1' })
+    expect(all('scenarios').at(-1)!.runs).toEqual([])
+    hub!.handle({ type: 'scenarioOpen', runId: 'r1' })
+    expect(find('scenarioOutcome')).toEqual({ type: 'scenarioOutcome', ok: false, code: 'runGone' })
+  })
+
+  it('runs a scenario: started, live, its timeline, and its conversations kept out of the history', async () => {
+    make()
+    hub!.handle({
+      type: 'scenarioSave',
+      scope: 'project',
+      scenario: { name: 'Round', inputs: [{ id: 'i', name: 'file', label: 'File', placeholder: '', required: true }], stages: [{ id: 'a', title: 'A', repeat: 1, untilDone: false, cards: [{ id: 'c', title: 'Read', prompt: 'read {{file}}', slots: [], dod: '', after: '', model: '', effort: '', permissionMode: '' }] }] },
+    })
+    const id = str((find('scenarioSaved')!.scenario as Message).id)
+    hub!.handle({ type: 'scenarioRun', id, scope: 'project', inputs: {} })
+    expect(await waitFor(() => find('scenarioOutcome'))).toEqual({ type: 'scenarioOutcome', ok: false, code: 'scenarioMissingInput' })
+
+    hub!.handle({ type: 'scenarioRun', id, scope: 'project', inputs: { file: 'a.ts' } })
+    const runId = str((await waitFor(() => find('scenarioStarted'))).runId)
+    expect((all('scenarioLive').at(-1)!.runs as Message[]).map((r) => r.id)).toEqual([runId])
+    hub!.handle({ type: 'scenarioRunDelete', runId })
+    expect(all('scenarioOutcome').at(-1)).toEqual({ type: 'scenarioOutcome', ok: false, code: 'runBusy' })
+
+    const done = await waitFor(() => find('scenarioRun', (m) => (m.run as Message).state === 'done'), 15_000)
+    const run = done.run as { steps: { summary: string; conversationId: string }[]; headConversationId: string }
+    expect(run.steps[0]?.summary).toBe('did: read a.ts')
+    expect((all('scenarioLive').at(-1)!.runs as Message[])).toEqual([])
+    expect((all('scenarios').at(-1)!.runs as Message[]).map((r) => [r.id, r.state])).toEqual([[runId, 'done']])
+
+    // The conversations the run held are not the person's.
+    const folder = path.join(home, 'projects', slugFor(project))
+    writeJsonl(path.join(folder, `${run.steps[0].conversationId}.jsonl`), [{ type: 'user', uuid: 'u1', message: { content: 'read a.ts' } }])
+    writeJsonl(path.join(folder, 'mine.jsonl'), [{ type: 'user', uuid: 'u2', message: { content: 'hello' } }])
+    hub!.handle({ type: 'history' })
+    expect(((await waitFor(() => find('history'))).conversations as Message[]).map((h) => h.id)).toEqual(['mine'])
+  })
+
+  it('pauses, resumes and picks up a scenario run', async () => {
+    make()
+    const save = (name: string, prompts: string[]) => {
+      hub!.handle({
+        type: 'scenarioSave',
+        scope: 'project',
+        scenario: { name, inputs: [], stages: [{ id: 'a', title: 'A', repeat: 1, untilDone: false, cards: prompts.map((prompt, i) => ({ id: `c${i}`, title: `Card ${i}`, prompt, slots: [], dod: '', after: '', model: '', effort: '', permissionMode: '' })) }] },
+      })
+      return str((all('scenarioSaved').at(-1)!.scenario as Message).id)
+    }
+    const runOf = (runId: string, state: string) => find('scenarioRun', (m) => (m.run as Message).id === runId && (m.run as Message).state === state)
+
+    hub!.handle({ type: 'scenarioRun', id: save('Hang', ['HANG here']), scope: 'project', inputs: {} })
+    const hanging = str((await waitFor(() => find('scenarioStarted'))).runId)
+    await waitFor(() => find('scenarioRun', (m) => ((m.run as { steps: { state: string }[] }).steps[0]?.state ?? '') === 'running'), 10_000)
+    hub!.handle({ type: 'scenarioPause', runId: hanging })
+    await waitFor(() => runOf(hanging, 'paused'), 5_000)
+    hub!.handle({ type: 'scenarioResume', runId: hanging })
+    await waitFor(() => runOf(hanging, 'done'), 15_000)
+
+    posted = []
+    hub!.handle({ type: 'scenarioRun', id: save('Fails', ['look', 'CANNOT do it']), scope: 'project', inputs: {} })
+    const failing = str((await waitFor(() => find('scenarioStarted'))).runId)
+    await waitFor(() => runOf(failing, 'failed'), 15_000)
+    hub!.handle({ type: 'scenarioContinue', runId: failing })
+    await waitFor(() => runOf(failing, 'done'), 15_000)
+    hub!.handle({ type: 'scenarioContinue', runId: failing })
+    expect(await waitFor(() => find('scenarioOutcome'))).toEqual({ type: 'scenarioOutcome', ok: false, code: 'runNotResumable' })
+  })
+
+  it("passes the person's words to a run's main thread, and says when the run is over", async () => {
+    make()
+    hub!.handle({
+      type: 'scenarioSave',
+      scope: 'project',
+      scenario: { name: 'Talk', inputs: [], stages: [{ id: 'a', title: 'A', repeat: 1, untilDone: false, cards: [{ id: 'c', title: 'Card', prompt: 'HANG here', slots: [], dod: '', after: '', model: '', effort: '', permissionMode: '' }] }] },
+    })
+    hub!.handle({ type: 'scenarioRun', id: str((find('scenarioSaved')!.scenario as Message).id), scope: 'project', inputs: {} })
+    const runId = str((await waitFor(() => find('scenarioStarted'))).runId)
+    await waitFor(() => find('scenarioRun', (m) => ((m.run as { steps: { state: string }[] }).steps[0]?.state ?? '') === 'running'), 10_000)
+    hub!.handle({ type: 'scenarioTell', runId, text: 'how is it going?' })
+    const heard = await waitFor(() => find('scenarioRun', (m) => (m.run as { notes: { text: string }[] }).notes.some((n) => n.text === 'Noted.')), 10_000)
+    expect((heard.run as { notes: { who?: string; text: string }[] }).notes.find((n) => n.who === 'person')?.text).toBe('how is it going?')
+    hub!.handle({ type: 'scenarioStop', runId })
+    await waitFor(() => find('scenarioRun', (m) => (m.run as Message).state === 'stopped'), 10_000)
+    hub!.handle({ type: 'scenarioTell', runId, text: 'too late' })
+    expect(find('scenarioOutcome')).toEqual({ type: 'scenarioOutcome', ok: false, code: 'runOver' })
   })
 
   it('tells the page when the CLI is missing', async () => {

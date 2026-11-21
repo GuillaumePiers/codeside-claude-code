@@ -17,6 +17,16 @@ import { type Entry as ConfigEntry, commandFor, parseCatalog, settingsOf } from 
 import { BUILT_IN_INSTRUCTIONS, improvePrompt } from './Improver'
 import { agentTranscript } from './Agents'
 import { DebugTrail, debugReport } from './Feedback'
+import { ScenarioDesk } from './scenarios/ScenarioDesk'
+import { ScenarioStore } from './scenarios/ScenarioStore'
+import { RunStore } from './scenarios/RunStore'
+import { ScenarioConversations } from './scenarios/ScenarioConversations'
+import { type CarryOnReason, CarryOns, carryOnWords, forAgent, helpersAtWork, isDue, isLimitRefusal, limitAcross, limitWait, rateLimitOf } from './CarryOns'
+import { Accounts } from './accounts/Accounts'
+import { AccountDesk } from './accounts/AccountDesk'
+import { AccountUsage } from './accounts/AccountUsage'
+import { isPending } from './accounts/AccountRegistry'
+import { AddedCommands, ModStates, changedCommands, clearedState, isModQuestion, modKindOf, modQuestionEvent, modSlotOf } from './Mods'
 import { SearchIndex, transcriptsOf } from './search/SearchIndex'
 import { snippetAround, type Hit } from './search/TextIndex'
 import { AiRuns } from './search/AiRuns'
@@ -89,6 +99,15 @@ export interface HubOptions {
   searchDir?: string
   /** How long after the start the search index is first built, in the background. */
   searchWarmUpMs?: number
+  /** Where the Claude accounts' registry and credential drawers live; `~/.codeside` when absent. */
+  accountsDir?: string
+  /** How often and how long a sign-in in a terminal is waited for (tests shorten them). */
+  accountPollMs?: number
+  accountWaitMs?: number
+  /** How long a turn stopped for an account change may take to end before its process is taken down. */
+  accountMoveDeadlineMs?: number
+  /** The least time between two usage questions about one account (tests shorten it). */
+  accountUsageGapMs?: number
   /**
    * Where this project's open tabs and drafts are kept between restarts (VSCode's workspaceState), so
    * they come back when the project is opened again.
@@ -98,14 +117,16 @@ export interface HubOptions {
   editor?: {
     /** Whether the editor's colour theme is dark, for the panel's "as in the editor" theme. */
     isDark: () => boolean
+    /** Which side of the window the panel stands on - where the page draws its edge towards the editor. */
+    dockSide?: () => 'left' | 'right' | 'bottom'
     /** The editor's display language, e.g. 'fr'. */
     language: () => string
     /** The editor's code font, used for code in the panel. */
     monoFamily: () => string
     /** What the editor shows right now, or undefined when no file the agent can read is open. */
     snapshot: () => EditorSnapshot | undefined
-    /** Runs a command in a terminal the person can see; resolves when that terminal is closed. */
-    runInTerminal: (name: string, command: string, args: string[]) => Promise<void>
+    /** Runs a command in a terminal the person can see, with [env] added; resolves when that terminal is closed. */
+    runInTerminal: (name: string, command: string, args: string[], env?: Record<string, string>) => Promise<void>
     /** Remembers the path to the CLI given by hand (the codeside.claudePath setting). */
     setExecutablePath: (path: string) => Promise<void>
     /** Moves files or folders to the system trash. */
@@ -172,6 +193,8 @@ const REWIND_TIMEOUT_MS = 30_000
 interface Tab extends TabState {
   process?: ClaudeProcess
   status: 'idle' | 'running'
+  /** The Claude account its process runs on, fixed when the process starts ('' is the CLI's own sign-in). */
+  account?: string
 }
 
 /** How long a side question (`/btw`) is waited for: a call to the model over the whole conversation. */
@@ -197,6 +220,8 @@ const SEARCH_LIMIT = 50
 const SEARCH_TEXT_LIMIT = 3_000
 /** Late enough not to compete with the opening of the project, early enough to be done before anybody searches. */
 const SEARCH_WARM_UP_MS = 20_000
+/** The same allowance the panel's Stop gives a turn before it offers to kill the process. */
+const ACCOUNT_MOVE_DEADLINE_MS = 8_000
 const ERROR_LIMIT = 160
 
 /** The CLI can be verbose when it is unhappy; the strip above the results has room for one line. */
@@ -243,6 +268,16 @@ export class SessionHub {
   private filesSentAt = 0
   private readonly closed = new ClosedTabs()
   private readonly trail = new DebugTrail()
+  private readonly accounts: Accounts
+  private readonly accountDesk: AccountDesk
+  private readonly accountUsage: AccountUsage
+  private readonly scenarios: ScenarioDesk
+  /** A scenario run's conversations: left out of the history and the search. */
+  private readonly scenarioConversations: ScenarioConversations
+  /** What each tab's mods have standing (a status per mod, the panes they hold open) - see Mods.ts. */
+  private readonly modStates = new ModStates()
+  /** The commands mods registered after their process's first catalogue, for the `/` hint. */
+  private readonly addedCommands = new AddedCommands()
   private searchIndexOf?: SearchIndex
   /** The model's searches under way, by request: a cancel may come before the process does. */
   private readonly aiRuns = new AiRuns<() => void>((stop) => stop())
@@ -256,10 +291,82 @@ export class SessionHub {
   private configChanging = false
   /** Tabs whose process has to be raised again once its turn ends (an MCP server added or removed). */
   private readonly restartPending = new Set<string>()
+  /**
+   * Tabs whose turn was stopped so they can move to the account now chosen, by tab: the process being
+   * replaced, and the deadline after which it is taken down anyway.
+   */
+  private readonly moving = new Map<string, { process: ClaudeProcess; timer: NodeJS.Timeout }>()
+  /** Tabs to raise again on their account's new drawer once their turn ends. */
+  private readonly renewing = new Set<string>()
+  /** Work stopped for a reason that is nobody's, carried on by the panel itself (see CarryOns.ts). */
+  private readonly carryOns = new CarryOns((sessionId) => this.carryOnChanged(sessionId))
+  /** When the limit that stopped a tab's work resets, as its last `rate_limit_event` said. */
+  private readonly limitStops = new Map<string, number | undefined>()
+  /** Background agents a tab's process holds and has not heard the end of, and when any was last heard. */
+  private readonly helpers = new Map<string, { pending: Set<string>; heard: number }>()
+  /** The wait each tab's screen shows, so only a change is said. */
+  private readonly shownWaits = new Map<string, number | undefined>()
+  private carryOnTimer?: NodeJS.Timeout
   private disposed = false
 
   constructor(private readonly options: HubOptions) {
     this.settings = new Settings(options.store)
+    const accountsDir = options.accountsDir ?? path.join(os.homedir(), '.codeside')
+    const runs = new RunStore(accountsDir, options.cwd, options.log)
+    this.scenarioConversations = new ScenarioConversations(accountsDir, options.cwd, () => runs.conversations())
+    this.scenarios = new ScenarioDesk(new ScenarioStore(options.cwd, claudeHome(), options.log), runs, options.cwd, options.post, {
+      conversations: this.scenarioConversations,
+      log: options.log,
+      environment: (account) => this.accounts.variables(account),
+      labelOf: (account) => {
+        if (!account) return this.accounts.registry.read().defaultEmail || 'the Claude Code sign-in'
+        const found = this.accounts.registry.account(account)
+        return found?.alias || found?.email || account
+      },
+      launch: async () => {
+        // On the account in use, never another one instead.
+        const account = this.accounts.current()
+        const env = this.accounts.variables(account)
+        if (!env) return { refused: 'unknown' }
+        return {
+          account,
+          launch: {
+            executable: this.executable,
+            cwd: options.cwd,
+            env,
+            settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
+            allowBypass: this.flags.allowBypass,
+            appendPrompt: await supportsFlag(this.executable, '--append-system-prompt'),
+            defaultModel: this.settings.starting.model ?? '',
+            defaultEffort: this.settings.starting.effort ?? '',
+          },
+        }
+      },
+    })
+    this.accounts = new Accounts({ directory: accountsDir, executable: () => this.executable, cwd: options.cwd, log: options.log })
+    this.accountUsage = new AccountUsage({
+      accounts: this.accounts,
+      directory: accountsDir,
+      executable: () => this.executable,
+      cwd: options.cwd,
+      post: options.post,
+      log: options.log,
+      gapMs: options.accountUsageGapMs,
+      retryMs: options.accountUsageGapMs,
+    })
+    this.accountDesk = new AccountDesk({
+      accounts: this.accounts,
+      executable: () => this.executable,
+      cwd: options.cwd,
+      post: options.post,
+      terminal: options.editor ? (name, command, args, env) => options.editor!.runInTerminal(name, command, args, env) : undefined,
+      onCurrentChanged: () => this.accountChanged(),
+      onRenewed: (id) => this.relaunchOn(id),
+      usage: this.accountUsage,
+      log: options.log,
+      pollMs: options.accountPollMs,
+      waitMs: options.accountWaitMs,
+    })
     // The first build reads every transcript of the project: paid in the background, not at the first keystroke.
     this.searchWarmUp = setTimeout(() => {
       this.searchIndex()
@@ -330,8 +437,16 @@ export class SessionHub {
     this.options.post(this.themeMessage())
   }
 
+  /** The panel was moved to another side, or the side it is taken to stand on was changed in the settings. */
+  dockChanged(): void {
+    const side = this.options.editor?.dockSide?.()
+    if (side) this.options.post({ type: 'dockAnchor', anchor: side })
+  }
+
   handle(message: Message): void {
     const sessionId = str(message.sessionId)
+    if (this.accountDesk.handle(message)) return
+    if (this.scenarios.handle(message)) return
     switch (message.type) {
       case 'ready':
         void this.attach()
@@ -422,7 +537,12 @@ export class SessionHub {
         this.historyPage(sessionId, str(message.before) || undefined)
         return
       case 'stop':
+        // Stop means "not now": nothing is carried on into the tab by itself.
+        this.carryOns.cancel(sessionId)
         this.tabs.get(sessionId)?.process?.interrupt()
+        return
+      case 'cancelCarryOn':
+        this.carryOns.cancel(sessionId)
         return
       case 'kill':
         this.tabs.get(sessionId)?.process?.kill()
@@ -707,6 +827,12 @@ export class SessionHub {
   dispose(): void {
     this.disposed = true
     clearTimeout(this.searchWarmUp)
+    this.accountDesk.dispose()
+    this.accountUsage.dispose()
+    this.scenarios.dispose()
+    for (const move of this.moving.values()) clearTimeout(move.timer)
+    this.moving.clear()
+    if (this.carryOnTimer) clearTimeout(this.carryOnTimer)
     this.aiRuns.stopAll()
     for (const tab of this.tabs.values()) tab.process?.kill()
     this.tabs.clear()
@@ -744,6 +870,12 @@ export class SessionHub {
       ...[...this.tabs.values()].map((tab) => ({ type: 'sessionTitle', sessionId: tab.id, title: tab.title })),
     ])
     this.replayTabs()
+    for (const tab of this.tabs.values()) for (const event of this.modStates.of(tab.id)) this.options.post({ type: 'agent', sessionId: tab.id, event })
+    if (Object.keys(this.addedCommands.all()).length > 0) this.sendAddedCommands()
+    this.dockChanged()
+    this.accountDesk.sendList(false)
+    this.shownWaits.clear()
+    for (const tab of this.tabs.values()) this.carryOnChanged(tab.id)
     this.sendCommandHints()
     void this.sendProject()
     this.options.post(this.newTabDefaults())
@@ -758,7 +890,10 @@ export class SessionHub {
   private searchIndex(): SearchIndex {
     this.searchIndexOf ??= new SearchIndex(
       this.options.searchDir ? path.join(this.options.searchDir, slugFor(this.options.cwd)) : undefined,
-      () => transcriptsOf(this.options.cwd),
+      () => {
+        const hidden = this.scenarioConversations.all()
+        return transcriptsOf(this.options.cwd).filter((file) => !hidden.has(path.basename(file, '.jsonl')))
+      },
       this.options.log,
     )
     return this.searchIndexOf
@@ -817,11 +952,17 @@ export class SessionHub {
       runs.finished(id)
       return
     }
+    const env = this.accounts.variables(this.accounts.current())
+    if (!env) {
+      if (!runs.finished(id)) failed('The Claude account in use cannot be reached.')
+      return
+    }
     await aiSearch({
       executable: this.executable,
       corpus,
       query: str(message.query),
       settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
+      env,
       onStarted: (stop) => runs.started(id, stop),
       onStep: (step) => {
         if (runs.isCancelled(id)) return
@@ -966,15 +1107,22 @@ export class SessionHub {
   private async refreshModels(): Promise<void> {
     if (this.modelsAsked) return
     this.modelsAsked = true
-    const live = [...this.tabs.values()].find((tab) => tab.process)?.process
+    const account = this.accounts.current()
+    const live = [...this.tabs.values()].find((tab) => tab.process && tab.account === account)?.process
     let answer: Record<string, unknown> | undefined
     if (live) {
       answer = await live.control('list_models')
     } else {
+      const variables = this.accounts.variables(account)
+      if (!variables) {
+        this.modelsAsked = false
+        return
+      }
       const ping = new ClaudeProcess({
         executable: this.executable,
         cwd: this.options.cwd,
         ping: true,
+        env: variables,
         onEvent: (event) => {
           if (event.type === 'control_response') ping.handleControlResponse(event)
         },
@@ -992,7 +1140,7 @@ export class SessionHub {
     }
     this.options.post({
       type: 'models',
-      account: '',
+      account,
       models: models
         .filter((model) => str(model.value))
         .map((model) => ({
@@ -1161,8 +1309,10 @@ export class SessionHub {
   }
 
   /** The message into the process, with nothing decided about it any more: the queue sends through here too. */
-  private deliver(tab: Tab, entry: QueueEntry & { uuid?: string }): void {
+  private deliver(tab: Tab, entry: QueueEntry & { uuid?: string }, auto?: CarryOnReason): void {
     const sessionId = tab.id
+    // Somebody spoke: whatever the panel meant to say by itself is not owed any more.
+    if (!auto) this.carryOns.drop(sessionId)
     // The name the message goes into the conversation under, and the one a rewind finds it by.
     const uuid = entry.uuid && UUID.test(entry.uuid) ? entry.uuid : randomUUID()
     // Said into a running turn: the CLI files it between the turn's steps.
@@ -1179,9 +1329,12 @@ export class SessionHub {
       quotes: entry.quotes,
       ...(steering ? { steering: true } : {}),
       ...(entry.editor ? { editor: entry.editor } : {}),
+      ...(auto ? { auto } : {}),
     })
-    this.options.post({ type: 'promptReceived', sessionId, id: entry.id })
-    this.stats.notePrompt(sessionId, entry.text, entry.images.length)
+    if (!auto) {
+      this.options.post({ type: 'promptReceived', sessionId, id: entry.id })
+      this.stats.notePrompt(sessionId, entry.text, entry.images.length)
+    }
     this.setStatus(tab, 'running')
 
     // Unsaved files are written first, so the agent reads what is on screen (see editor-sync in the original).
@@ -1190,6 +1343,10 @@ export class SessionHub {
       .catch((error) => this.options.log(`could not save files before the turn: ${String(error)}`))
       .then(() => {
         const process = tab.process ?? this.start(tab)
+        if (!process) {
+          this.setStatus(tab, 'idle')
+          return
+        }
         if (!process.sendPrompt(entry.text, entry.images, uuid, entry.context)) {
           this.options.post({ type: 'error', sessionId, message: 'The message could not be sent to claude.' })
           this.setStatus(tab, 'idle')
@@ -1228,6 +1385,20 @@ export class SessionHub {
   /** The next queued message, when the tab is free to take it. */
   private runQueued(tab: Tab): void {
     if (tab.status === 'running' || !this.tabs.has(tab.id) || this.rewinding.has(tab.id)) return
+    // The panel's own word goes first: the queue was written "after this work", and this is that work's end.
+    const owed = this.carryOns.of(tab.id)
+    const now = Date.now()
+    if (owed && isDue(owed, now)) {
+      const due = this.carryOns.take(tab.id, now)
+      // Only into a conversation the tab has: a fresh one has nothing to carry on.
+      if (due && !due.silent && tab.conversationId) {
+        this.deliver(tab, { id: randomUUID(), text: forAgent(due.reason, carryOnWords(due, this.panelLanguage())), images: [] }, due.reason)
+        return
+      }
+    } else if (owed?.reason === 'limit') {
+      // The queue would meet the same refusal: it waits for the reset too.
+      return
+    }
     const next = this.queue.take(tab.id)
     if (!next) return
     this.options.post(this.queue.message(tab.id))
@@ -1252,6 +1423,7 @@ export class SessionHub {
     const tab = this.tabs.get(sessionId) ?? (ifRunning ? undefined : this.tab(sessionId))
     if (!tab || (ifRunning && !tab.process)) return
     const process = tab.process ?? this.start(tab)
+    if (!process) return
     const answer = await process.request('mcp_status', {}, 30_000)
     if (!answer.response) {
       this.options.post({ type: 'mcpActionResult', ok: false, message: answer.error ?? '' })
@@ -1276,7 +1448,9 @@ export class SessionHub {
   private async mcpReconnect(sessionId: string, name: string): Promise<void> {
     if (!name) return
     const tab = this.tab(sessionId)
-    const answer = await (tab.process ?? this.start(tab)).request('mcp_reconnect', { serverName: name }, 30_000)
+    const process = tab.process ?? this.start(tab)
+    if (!process) return
+    const answer = await process.request('mcp_reconnect', { serverName: name }, 30_000)
     if (!answer.response) {
       this.options.post({ type: 'mcpActionResult', ok: false, message: answer.error ?? '' })
       return
@@ -1290,7 +1464,9 @@ export class SessionHub {
   private async mcpAuthenticate(sessionId: string, name: string): Promise<void> {
     if (!name) return
     const tab = this.tab(sessionId)
-    const answer = await (tab.process ?? this.start(tab)).request('mcp_authenticate', { serverName: name }, 30_000)
+    const process = tab.process ?? this.start(tab)
+    if (!process) return
+    const answer = await process.request('mcp_authenticate', { serverName: name }, 30_000)
     if (!answer.response) {
       this.options.post({ type: 'mcpActionResult', ok: false, message: answer.error ?? '' })
       return
@@ -1336,11 +1512,10 @@ export class SessionHub {
 
   /** The tab's process raised again on the same conversation, and its servers asked for once it is up. */
   private restartProcess(tab: Tab): void {
-    const old = tab.process
-    tab.process = undefined
-    old?.kill()
+    this.dropProcess(tab)
     this.start(tab)
     this.later(3_000, () => void this.mcpList(tab.id))
+    this.runQueued(tab)
   }
 
   private async stopTask(sessionId: string, taskId: string): Promise<void> {
@@ -1399,12 +1574,18 @@ export class SessionHub {
     const id = str(message.id)
     if (!id) return
     const list = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [])
+    const env = this.accounts.variables(this.accounts.current())
+    if (!env) {
+      this.options.post({ type: 'promptImproved', sessionId, id, error: 'The Claude account in use cannot be reached.' })
+      return
+    }
     const result = await improvePrompt(this.executable, this.options.cwd, {
       draft: str(message.draft),
       attachments: list(message.attachments),
       rejected: list(message.rejected),
       instructions: this.settings.value.improveInstructions ?? '',
       settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
+      env,
     })
     this.options.post({ type: 'promptImproved', sessionId, id, ...result })
   }
@@ -1425,6 +1606,7 @@ export class SessionHub {
     }
     const tab = this.tab(sessionId)
     const process = tab.process ?? this.start(tab)
+    if (!process) return
     answer(this.codeAnswer(await process.request('rewind_files', { user_message_id: uuid, dry_run: true }, REWIND_TIMEOUT_MS)))
   }
 
@@ -1451,9 +1633,11 @@ export class SessionHub {
 
     const queuedAtPress = conversation ? this.queue.of(sessionId).map((entry) => entry.id) : []
     if (conversation) this.rewinding.add(sessionId)
+    if (conversation) this.carryOns.drop(sessionId)
     let stopped = false
     try {
       const process = tab.process ?? this.start(tab)
+      if (!process) return
       if (files) {
         const code = this.codeAnswer(await process.request('rewind_files', { user_message_id: uuid, dry_run: true }, REWIND_TIMEOUT_MS))
         if (code.state !== 'ready') {
@@ -1746,6 +1930,7 @@ export class SessionHub {
     if (!id || !question.trim() || this.asides.has(id)) return
     const tab = this.tab(sessionId)
     const process = tab.process ?? this.start(tab)
+    if (!process) return
     const requestId = randomUUID()
     this.asides.set(id, { tab, requestId })
     const exchanges = (Array.isArray(history) ? (history as Message[]) : [])
@@ -1828,7 +2013,13 @@ export class SessionHub {
     tab?.process?.kill()
     this.tabs.delete(sessionId)
     this.trail.forget(sessionId)
+    this.modStates.clear(sessionId)
+    if (this.addedCommands.forget(sessionId)) this.sendAddedCommands()
     this.queue.clear(sessionId)
+    this.carryOns.drop(sessionId)
+    this.limitStops.delete(sessionId)
+    this.helpers.delete(sessionId)
+    this.shownWaits.delete(sessionId)
     this.stats.noteSessionClosed(sessionId)
     delete this.drafts[sessionId]
     this.options.post(this.sessionsMessage())
@@ -1836,21 +2027,39 @@ export class SessionHub {
 
   // --- The CLI answers ----------------------------------------------------------
 
-  private start(tab: Tab): ClaudeProcess {
+  private start(tab: Tab): ClaudeProcess | undefined {
+    tab.account = this.accounts.current()
+    const accountVariables = this.accounts.variables(tab.account)
+    if (!accountVariables) {
+      // Never the CLI's own sign-in instead: that turn would run, and be billed, on another subscription.
+      this.options.post({
+        type: 'error',
+        sessionId: tab.id,
+        message: 'The Claude account chosen for new conversations cannot be reached. Sign in to it again or pick another one in the accounts screen.',
+      })
+      return undefined
+    }
     this.options.log(`starting claude for ${tab.id}`)
     this.trail.note(tab.id, `started${tab.conversationId ? ' (resume)' : ''}`)
+    // The mods run inside the process: a new one loads them anew, and what the old one had standing goes.
+    this.letModsGo(tab)
+    if (this.addedCommands.forget(tab.id)) this.sendAddedCommands()
     const process = new ClaudeProcess({
       executable: this.executable,
       cwd: this.options.cwd,
       model: tab.model,
       effort: tab.effort,
       mode: tab.mode,
-      resume: tab.conversationId,
+      // A conversation id the CLI handed out before a word was written has nothing to resume onto.
+      resume: tab.conversationId && transcriptFile(this.options.cwd, tab.conversationId) ? tab.conversationId : undefined,
       // A fork not started yet comes up as a new conversation holding its source up to the line it was cut at.
       fork: !tab.conversationId && tab.fork?.at ? { from: tab.fork.source, at: tab.fork.at } : undefined,
       settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
       // Copies of the files the agent's tools change, for rewinding the code - as the terminal keeps them.
-      env: fileCheckpointing(this.options.cwd, this.settingSources()) ? { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' } : undefined,
+      env: {
+        ...accountVariables,
+        ...(fileCheckpointing(this.options.cwd, this.settingSources()) ? { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' } : {}),
+      },
       allowBypass: this.flags.allowBypass,
       onEvent: (event) => this.onEvent(tab, event),
       onStderr: (text) => {
@@ -1864,11 +2073,13 @@ export class SessionHub {
         if (tab.process !== process) return
         tab.process = undefined
         this.withdrawAll(tab)
+        this.letModsGo(tab)
         this.setStatus(tab, 'idle')
         if (code !== 0) this.options.post({ type: 'processExited', sessionId: tab.id, exitCode: code })
       },
     })
     tab.process = process
+    this.options.post({ type: 'account', sessionId: tab.id, accountId: tab.account })
     if (this.settingSources() && !this.flags.settingSources) {
       this.options.log(`this claude does not know ${SETTING_SOURCES_FLAG}: every settings layer is loaded`)
     }
@@ -1896,6 +2107,27 @@ export class SessionHub {
       return
     }
 
+    // A mod speaking to a surface this side never attached: kept, sent or dropped by its kind (see Mods.ts).
+    const modKind = modKindOf(event)
+    if (modKind) {
+      if (modKind === 'drop') return
+      if (modKind === 'state') {
+        const slot = modSlotOf(event)
+        if (slot) this.modStates.keep(tab.id, slot, event)
+      }
+      this.options.post({ type: 'agent', sessionId: tab.id, event })
+      return
+    }
+    // The later catalogue says what a mod registered after the first one, and goes no further: nobody draws it.
+    const changed = changedCommands(event)
+    if (changed) {
+      if (this.addedCommands.noteChanged(tab.id, changed)) this.sendAddedCommands()
+      return
+    }
+    if (event.type === 'system' && event.subtype === 'init' && Array.isArray(event.slash_commands)) {
+      this.addedCommands.noteCatalogue(tab.id, event.slash_commands.map(String))
+    }
+
     if (event.type === 'system' && event.subtype === 'init' && typeof event.session_id === 'string') {
       if (tab.conversationId !== event.session_id) {
         tab.conversationId = event.session_id
@@ -1904,6 +2136,8 @@ export class SessionHub {
         void this.refreshContext(tab)
       }
     }
+
+    this.noteCarryOnFacts(tab, event)
 
     // Every event goes to the page untouched: it decides on its own what to draw (see feed/build.ts).
     this.options.post({ type: 'agent', sessionId: tab.id, event })
@@ -1926,10 +2160,15 @@ export class SessionHub {
 
   /** Asks the running CLI for its usage figures; nothing to ask when no process is up. */
   private async refreshUsage(tab: Tab): Promise<void> {
+    // With more than one account, a conversation's own answer may be another account's cached figures.
+    if (this.accounts.registry.read().accounts.some((account) => !isPending(account))) {
+      this.accountUsage.request(tab.account ?? '')
+      return
+    }
     const answer = await tab.process?.control('get_usage')
     if (!answer) return
-    // account '' is the CLI's ordinary sign-in: the panel files subscription windows by account.
-    this.options.post({ type: 'usage', account: '', ...parseUsage(answer) })
+    // The panel files subscription windows by account; '' is the CLI's ordinary sign-in.
+    this.options.post({ type: 'usage', account: tab.account ?? '', ...parseUsage(answer) })
   }
 
   /** Today's tokens across every project, read out of the transcripts: the "tok" figure by the input field. */
@@ -1954,6 +2193,155 @@ export class SessionHub {
 
   // --- Sign-in ----------------------------------------------------------------------
 
+  /**
+   * New conversations start on another account, or its sign-in changed: the gate and the catalogue follow,
+   * and so does every open tab - choosing an account means "this is what I am working on now".
+   */
+  private accountChanged(): void {
+    this.modelsAsked = false
+    void this.sendAuth()
+    const target = this.accounts.current()
+    for (const tab of this.tabs.values()) if (tab.process && tab.account !== target) this.moveTab(tab)
+    this.scenarios.followAccount(target)
+  }
+
+  /**
+   * A tab onto the account in use: a new process over the same transcript, since the CLI reads its
+   * credential once, at start. A quiet tab just lets its process go - the next message raises one on the
+   * new account. A turn under way is stopped the way Stop does it, and the move lands when it has ended.
+   */
+  private moveTab(tab: Tab): void {
+    const process = tab.process
+    if (!process || this.moving.get(tab.id)?.process === process) return
+    // A limit's wait goes on at once on the other account.
+    const owed = this.carryOns.of(tab.id)
+    if (owed?.reason === 'limit') this.carryOns.set(tab.id, limitAcross(owed))
+    if (tab.status !== 'running') {
+      this.dropProcess(tab)
+      this.runQueued(tab)
+      return
+    }
+    // Marked now rather than when the move lands: the stop is already on its way to the CLI.
+    this.carryOns.owe(tab.id, { reason: 'accountSwitch' })
+    process.interrupt()
+    this.options.post({ type: 'turnStopped', sessionId: tab.id, reason: 'account' })
+    const timer = setTimeout(() => {
+      // A turn that would not stop is a tab left on the subscription the person moved away from.
+      if (this.moving.get(tab.id)?.process !== process) return
+      this.moving.delete(tab.id)
+      if (tab.process === process) {
+        this.dropProcess(tab)
+        this.setStatus(tab, 'idle')
+      }
+    }, this.options.accountMoveDeadlineMs ?? ACCOUNT_MOVE_DEADLINE_MS)
+    timer.unref()
+    this.moving.set(tab.id, { process, timer })
+  }
+
+  /** At the end of a turn, before the queue goes: the move or the relaunch waiting on it. */
+  private settleMove(tab: Tab): void {
+    const move = this.moving.get(tab.id)
+    if (move) {
+      this.moving.delete(tab.id)
+      clearTimeout(move.timer)
+      if (tab.process === move.process && tab.account !== this.accounts.current()) this.dropProcess(tab)
+    }
+    if (this.renewing.delete(tab.id) && tab.process) this.dropProcess(tab)
+  }
+
+  /**
+   * What the stream says that a carry-on is decided by: when a limit resets, a turn the limit refused, a
+   * turn that went through, and the background agents the process holds.
+   */
+  private noteCarryOnFacts(tab: Tab, event: Record<string, unknown>): void {
+    const now = Date.now()
+    const limit = rateLimitOf(event, now)
+    if (limit?.stopped) this.limitStops.set(tab.id, limit.resetsAt)
+    if (isLimitRefusal(event)) {
+      const wait = limitWait(now, this.limitStops.get(tab.id), this.carryOns.lastSaid(tab.id))
+      this.limitStops.delete(tab.id)
+      if (wait) this.carryOns.owe(tab.id, wait)
+    }
+    if (event.type === 'result' && event.is_error !== true && event.subtype === 'success') this.carryOns.answered(tab.id)
+
+    const taskId = str(event.task_id)
+    const helping = event.type === 'system' && typeof event.subtype === 'string' && event.subtype.startsWith('task_')
+    if (!helping && !(typeof event.parent_tool_use_id === 'string' && event.parent_tool_use_id)) return
+    let helpers = this.helpers.get(tab.id)
+    if (!helpers) this.helpers.set(tab.id, (helpers = { pending: new Set(), heard: 0 }))
+    helpers.heard = now
+    // A terminal command is not an agent: nobody waits for a dev server's report.
+    if (event.subtype === 'task_started' && taskId && event.task_type !== 'local_bash') helpers.pending.add(taskId)
+    if (event.subtype === 'task_notification' && taskId) helpers.pending.delete(taskId)
+  }
+
+  /** The wait a tab's screen shows, said when it changes, and the clock that keeps the carry-ons. */
+  private carryOnChanged(sessionId: string): void {
+    const owed = this.carryOns.of(sessionId)
+    const now = Date.now()
+    const until = owed?.reason === 'limit' && !owed.silent && owed.notBefore !== undefined && owed.notBefore > now ? owed.notBefore : undefined
+    if (this.shownWaits.get(sessionId) !== until && (until !== undefined || this.shownWaits.has(sessionId))) {
+      this.options.post({ type: 'carryOnWait', sessionId, ...(until !== undefined ? { until, ...(owed?.guess ? { guess: true } : {}) } : {}) })
+    }
+    if (until === undefined) this.shownWaits.delete(sessionId)
+    else this.shownWaits.set(sessionId, until)
+    this.scheduleCarryOns()
+  }
+
+  /**
+   * A tick at the next carry-on, and at least every minute: a timer counts the time the machine was awake,
+   * and a laptop that slept through the night would wake with the limit reset and the timer hours ahead.
+   */
+  private scheduleCarryOns(): void {
+    if (this.carryOnTimer) clearTimeout(this.carryOnTimer)
+    this.carryOnTimer = undefined
+    const next = this.carryOns.nextAt()
+    if (next === undefined || this.disposed) return
+    this.carryOnTimer = setTimeout(() => {
+      this.carryOnTimer = undefined
+      for (const id of this.carryOns.due(Date.now())) {
+        const tab = this.tabs.get(id)
+        if (tab) this.runQueued(tab)
+        else this.carryOns.drop(id)
+      }
+      this.scheduleCarryOns()
+    }, Math.max(0, Math.min(next - Date.now(), 60_000)))
+    this.carryOnTimer.unref()
+  }
+
+  /** The language the panel speaks: chosen in its settings, else the editor's. */
+  private panelLanguage(): string {
+    return this.settings.value.language || this.ideLanguage()
+  }
+
+  /** An account signed in again into a new drawer: its live processes still read the deleted one. */
+  private relaunchOn(id: string): void {
+    for (const tab of this.tabs.values()) {
+      if (!tab.process || tab.account !== id) continue
+      // The same subscription on both sides: a turn under way keeps its answer and is relaunched after it.
+      if (tab.status === 'running') this.renewing.add(tab.id)
+      else this.dropProcess(tab)
+    }
+  }
+
+  /**
+   * The tab's process goes: what it held - cards waiting on it, mods' states, background agents and
+   * commands - goes with it, and the page is told so it can close what was still ticking.
+   */
+  private dropProcess(tab: Tab): void {
+    const old = tab.process
+    if (!old) return
+    tab.process = undefined
+    // Background agents die with the process; the agent would wait for their reports for ever.
+    const helpers = this.helpers.get(tab.id)
+    this.helpers.delete(tab.id)
+    if (helpers && helpersAtWork(helpers.pending.size, helpers.heard, Date.now())) this.carryOns.owe(tab.id, { reason: 'restart' })
+    this.withdrawAll(tab)
+    this.letModsGo(tab)
+    old.kill()
+    this.options.post({ type: 'processReplaced', sessionId: tab.id })
+  }
+
   private async sendAuth(): Promise<void> {
     const auth = await this.authStatus()
     this.options.post({ type: 'auth', ...auth })
@@ -1968,11 +2356,21 @@ export class SessionHub {
    * So every idle conversation is let go here and comes back on the next message, on the same transcript.
    */
   private async signIn(action: 'login' | 'logout'): Promise<void> {
-    if (!this.options.editor) return
+    if (!this.options.editor) {
+      this.options.post({ type: 'authProblem', code: 'no-terminal' })
+      return
+    }
+    // Into the drawer of the account in force: the one whose sign-in the gate is asking for.
+    const variables = this.accounts.variables(this.accounts.current())
+    if (!variables) {
+      this.options.post({ type: 'authProblem', code: 'no-drawer' })
+      return
+    }
     await this.options.editor.runInTerminal(
       action === 'login' ? 'Claude sign-in' : 'Claude sign-out',
       this.executable,
       ['auth', action],
+      variables,
     )
     for (const tab of this.tabs.values()) {
       if (tab.process && tab.status === 'idle') {
@@ -2020,7 +2418,7 @@ export class SessionHub {
 
   private history(): ReturnType<typeof listConversations> {
     try {
-      return listConversations(this.options.cwd)
+      return listConversations(this.options.cwd, undefined, this.scenarioConversations.all())
     } catch (error) {
       this.options.log(`history could not be read: ${String(error)}`)
       return []
@@ -2114,6 +2512,10 @@ export class SessionHub {
     }
     if (request.toolName === ASK_TOOL && request.toolUseId && Array.isArray(request.input.questions)) {
       this.asks.set(request.toolUseId, { tab, request })
+      // A mod's question has no call in the conversation for the feed to draw its card from.
+      if (isModQuestion(request.toolUseId)) {
+        this.options.post({ type: 'agent', sessionId: tab.id, event: modQuestionEvent(request.toolUseId, request.input) })
+      }
       return
     }
 
@@ -2208,6 +2610,18 @@ export class SessionHub {
   }
 
   /** Everything a tab was waiting on goes when its process does. */
+  /** The process whose mods put a state on the screen is gone or replaced: take the state off. */
+  private letModsGo(tab: Tab): void {
+    for (const slot of this.modStates.clear(tab.id)) {
+      const event = clearedState(slot)
+      if (event) this.options.post({ type: 'agent', sessionId: tab.id, event })
+    }
+  }
+
+  private sendAddedCommands(): void {
+    this.options.post({ type: 'addedCommands', hints: this.addedCommands.all() })
+  }
+
   private withdrawAll(tab: Tab): void {
     for (const [id, pending] of this.permissions) if (pending.tab === tab) this.withdraw(id)
     for (const cards of [this.plans, this.asks]) {
@@ -2239,6 +2653,7 @@ export class SessionHub {
     this.stats.noteStatus(tab.id, status === 'running')
     this.options.post({ type: 'status', sessionId: tab.id, state: status })
     // The turn is over, whichever way it ended: a process waiting to be raised again goes first, then the queue.
+    if (status === 'idle') this.settleMove(tab)
     if (status === 'idle' && this.restartPending.delete(tab.id)) this.restartProcess(tab)
     if (status === 'idle') this.runQueued(tab)
   }
@@ -2310,7 +2725,12 @@ export class SessionHub {
       execFile(
         this.executable,
         ['auth', 'status', '--json'],
-        { timeout: 15_000, cwd: this.options.cwd, shell: process.platform === 'win32' },
+        {
+          timeout: 15_000,
+          cwd: this.options.cwd,
+          env: { ...process.env, ...(this.accounts.variables(this.accounts.current()) ?? {}) },
+          shell: process.platform === 'win32',
+        },
         (error, stdout) => {
           const executablePath = this.executable !== 'claude' ? { executablePath: this.executable } : {}
           if (error && (error as NodeJS.ErrnoException).code === 'ENOENT') {

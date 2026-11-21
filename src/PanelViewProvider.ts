@@ -111,14 +111,16 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
           vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.Dark ||
           vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.HighContrast,
         language: () => vscode.env.language,
+        dockSide: () => dockSide(),
         snapshot: () => editorSnapshot(),
-        runInTerminal: (name, command, args) =>
+        runInTerminal: (name, command, args, env) =>
           new Promise<void>((resolve) => {
             const terminal = vscode.window.createTerminal({
               name,
               shellPath: command,
               shellArgs: args,
               cwd: vscode.workspace.workspaceFolders?.[0]?.uri,
+              ...(env ? { env } : {}),
             })
             terminal.show()
             const closed = vscode.window.onDidCloseTerminal((which) => {
@@ -166,6 +168,9 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
       }
     })
     const themeListener = vscode.window.onDidChangeActiveColorTheme(() => hub.themeChanged())
+    const dockListener = vscode.workspace.onDidChangeConfiguration((change) => {
+      if (change.affectsConfiguration('codeside.dockSide') || change.affectsConfiguration('workbench.sideBar.location')) hub.dockChanged()
+    })
     // The chip next to the input field follows the editor, after 150 ms of quiet: dragging a selection
     // over forty lines would otherwise be forty messages.
     let settle: ReturnType<typeof setTimeout> | undefined
@@ -181,6 +186,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
       if (settle) clearTimeout(settle)
       for (const listener of editorListeners) listener.dispose()
       themeListener.dispose()
+      dockListener.dispose()
       hub.dispose()
     })
   }
@@ -258,4 +264,14 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
       // VSCode serves webview files without CORS headers; module scripts must not ask for them.
       .replace(/ crossorigin/g, '')
   }
+}
+
+/**
+ * Which side the panel stands on. VSCode does not tell a view where it is placed, so `auto` takes it to be
+ * in the primary side bar, wherever that is set to stand; the setting says otherwise for a panel moved away.
+ */
+const dockSide = (): 'left' | 'right' | 'bottom' => {
+  const chosen = vscode.workspace.getConfiguration('codeside').get<string>('dockSide')
+  if (chosen === 'left' || chosen === 'right' || chosen === 'bottom') return chosen
+  return vscode.workspace.getConfiguration('workbench').get<string>('sideBar.location') === 'right' ? 'right' : 'left'
 }

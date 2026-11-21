@@ -25,7 +25,7 @@ if (process.env.FAKE_CLAUDE_FAIL && words.startsWith(process.env.FAKE_CLAUDE_FAI
 }
 
 if (args[0] === '--help') {
-  out('Usage: claude [options]\n  --setting-sources <sources>  Comma-separated list\n  --allow-dangerously-skip-permissions  Enable bypass\n  --tools <tools...>  Built-in tools')
+  out('Usage: claude [options]\n  --setting-sources <sources>  Comma-separated list\n  --allow-dangerously-skip-permissions  Enable bypass\n  --tools <tools...>  Built-in tools\n  --append-system-prompt <prompt>  Append a system prompt')
   process.exit(0)
 }
 
@@ -34,8 +34,40 @@ if (args[0] === '--version') {
   process.exit(0)
 }
 
+// Accounts: CLAUDE_SECURESTORAGE_CONFIG_DIR names the drawer the credential is filed in; empty or unset is
+// the CLI's own one (a `default-signed-out` mark in CLAUDE_CONFIG_DIR signs it out). The address `auth status`
+// prints is the shared file's - always the default one's, as the real CLI's can be wrong.
+const drawer = process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR
+const configDir = process.env.CLAUDE_CONFIG_DIR ?? ''
+const defaultOut = () => fs.existsSync(`${process.env.FAKE_CLAUDE_HOME ?? configDir}/default-signed-out`)
+const credential = () => {
+  if (!drawer) return defaultOut() ? undefined : { email: 'someone@example.com', org: 'org-1', plan: 'pro' }
+  try {
+    return JSON.parse(fs.readFileSync(`${drawer}/.credentials.json`, 'utf8'))
+  } catch {
+    return undefined
+  }
+}
 if (args[0] === 'auth' && args[1] === 'status') {
-  out({ loggedIn: true, email: 'someone@example.com' })
+  const held = credential()
+  out({
+    loggedIn: Boolean(held),
+    authMethod: held ? 'claude.ai' : 'none',
+    projectsDirectory: `${process.env.FAKE_CLAUDE_HOME ?? configDir}/projects`,
+    ...(held ? { email: 'someone@example.com', subscriptionType: held.plan } : {}),
+  })
+  process.exit(0)
+}
+if (args[0] === 'auth' && args[1] === 'login') {
+  if (drawer) {
+    const [email, org, plan] = (process.env.FAKE_LOGIN_AS ?? 'second@example.com|org-2|max').split('|')
+    fs.writeFileSync(`${drawer}/.credentials.json`, JSON.stringify({ email, org, plan }))
+  } else fs.rmSync(`${configDir}/default-signed-out`, { force: true })
+  process.exit(0)
+}
+if (args[0] === 'auth' && args[1] === 'logout') {
+  if (drawer) fs.rmSync(`${drawer}/.credentials.json`, { force: true })
+  else fs.writeFileSync(`${configDir}/default-signed-out`, '')
   process.exit(0)
 }
 
@@ -144,8 +176,119 @@ const said = []
 /** Messages the file copies were kept for: they survive a cut of the conversation. */
 const checkpoints = new Set()
 let slowTurn
+// A scenario run's sessions: the head and its cards, told apart by the briefing appended to their prompt.
+const appended = args.includes('--append-system-prompt') ? args[args.indexOf('--append-system-prompt') + 1] : ''
+const role = appended.includes('main thread of a scenario run') ? 'head' : appended.includes('one step of a scenario') ? 'card' : ''
+let spent = 0
+let headMode = ''
+let retried = false
+let putOffOnce = false
+let limitedOnce = false
+let hanging = false
+let slowCard
+const reply = (text) => {
+  spent += 0.01
+  out({ type: 'assistant', message: { role: 'assistant', id: `msg-${spent}`, content: [{ type: 'text', text }] } })
+  out({ type: 'result', subtype: 'success', is_error: false, result: text, total_cost_usd: spent, usage: { input_tokens: 10, output_tokens: 5 }, session_id: `${role}-${process.pid}` })
+}
+const json = (words, body) => reply(`${words}\n\n\`\`\`json\n${JSON.stringify(body)}\n\`\`\``)
+const ask = (request, then) => {
+  waiting = then
+  out({ type: 'control_request', request_id: `req-${Math.round(spent * 1000)}-${request.tool_name}`, request: { subtype: 'can_use_tool', ...request } })
+}
+const scenarioTurn = (text) => {
+  if (role === 'head') {
+    if (text.includes('Say you have read this')) {
+      const first = headMode === ''
+      headMode = ['SILENT-HEAD', 'NO-OBJECT', 'TRY-WRITE', 'SLOW-HEAD'].find((mark) => text.includes(mark)) ?? 'plain'
+      if (headMode === 'SILENT-HEAD') return
+      // Answers the opening only when it is put a second time - after a pause, say.
+      if (headMode === 'SLOW-HEAD' && first) return
+      if (headMode === 'NO-OBJECT') return reply('I read it, and say so without an object.')
+      if (headMode === 'TRY-WRITE') {
+        return ask({ tool_name: 'Write', tool_use_id: 'w1', input: { file_path: 'x.txt', content: 'x' } }, (first) =>
+          ask({ tool_name: 'Bash', tool_use_id: 'b1', input: { command: 'git status' } }, (second) =>
+            json(`fence: ${first.behavior},${second.behavior}`, { ready: true })))
+      }
+      return json('Ready.', { ready: true })
+    }
+    if (text.includes('had no json object')) return headMode === 'NO-OBJECT' ? reply('Still no object.') : json('Ready.', { ready: true })
+    if (text.includes('Answer with `{"slots": {}}`')) {
+      const names = [...text.matchAll(/^- \*\*([\w-]+)\*\* - /gm)].map((m) => m[1])
+      return json('Filled.', { slots: Object.fromEntries(names.map((name) => [name, `value of ${name}`])) })
+    }
+    if (text.includes('Answer with `{"items"')) {
+      if (text.includes('EMPTY-LIST')) return json('Nothing to list.', { items: [] })
+      if (text.includes('LONG-LIST')) return json('Many.', { items: Array.from({ length: 51 }, (_, i) => ({ label: `f${i}`, value: `f${i}.ts` })) })
+      return json('Two files.', { items: [{ label: 'First file', value: 'a.ts' }, { label: 'Second file', value: 'b.ts' }] })
+    }
+    if (text.includes('# You are finishing this card yourself')) return json('I finished it myself.', { done: true, reason: 'done', handoff: 'finished by the head' })
+    if (text.includes('# The person running this scenario has written to you')) {
+      return text.includes('PASS-ON') ? json('Passing it on.', { toCard: 'hurry up' }) : json('Noted.', {})
+    }
+    if (text.includes('Judge it against its definition of done')) {
+      if (text.includes('LATER-ONCE') && text.includes('`{"later"') && !putOffOnce) {
+        putOffOnce = true
+        return json('Later.', { later: 'the service was down' })
+      }
+      if (text.includes('please retry') && !retried) {
+        retried = true
+        return json('Not yet.', { retry: 'do the rest' })
+      }
+      if (text.includes('CANNOT')) return json('It could not.', { done: false, reason: 'it could not' })
+      return json('Done.', { done: true, reason: 'it did it', handoff: 'the result' })
+    }
+    if (text.includes('The card has stopped and is waiting for an answer')) {
+      return text.includes('rm -rf') ? json('No.', { allow: false, answer: 'not that' }) : json('Red it is.', { allow: true, answer: 'Red' })
+    }
+    if (text.includes('Answer with `{"again"')) return json('Enough.', { again: false, reason: 'nothing left' })
+    return reply('?')
+  }
+  if (text.includes('ASK-ME')) {
+    const question = { question: 'Which colour?', header: 'Colour', options: [{ label: 'Red', description: '' }, { label: 'Blue', description: '' }], multiSelect: false }
+    return ask({ tool_name: 'AskUserQuestion', tool_use_id: 'q1', input: { questions: [question] } }, (answer) =>
+      reply(`answered: ${JSON.stringify(answer.updatedInput?.answers ?? answer.message ?? null)}`))
+  }
+  if (text.includes('RUN-CMD')) {
+    return ask({ tool_name: 'Bash', tool_use_id: 'c1', input: { command: 'rm -rf build' } }, (answer) => reply(`bash: ${answer.behavior}`))
+  }
+  if (text.includes('HANG')) {
+    hanging = true
+    return
+  }
+  if (text.startsWith('A word from the main thread')) return reply(`relayed: ${text.split('\n\n')[1]}`)
+  if (text.includes('HELPERS')) {
+    out({ type: 'system', subtype: 'task_started', task_id: 't1', task_type: 'local_agent', description: 'a helper' })
+    reply('started a helper')
+    setTimeout(() => {
+      out({ type: 'system', subtype: 'task_notification', task_id: 't1', status: 'completed' })
+      reply('the helper reported: all fine')
+    }, 150)
+    return
+  }
+  if (text.includes('LIMIT-ONCE') && !limitedOnce) {
+    limitedOnce = true
+    out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor(Date.now() / 1000) + 3600 } })
+    out({ type: 'assistant', error: 'rate_limit', parent_tool_use_id: null, message: { role: 'assistant', id: 'limit', content: [{ type: 'text', text: "You've hit your limit" }] } })
+    out({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your limit", session_id: `${role}-${process.pid}` })
+    return
+  }
+  const account = process.env.FAKE_ACCOUNT ? ` [${process.env.FAKE_ACCOUNT}]` : ''
+  if (text.includes('SLOW-CARD')) {
+    slowCard = setTimeout(() => {
+      slowCard = undefined
+      reply(`did: ${text.split('\n')[0]}${account}`)
+    }, 400)
+    return
+  }
+  if (text === 'do the rest') return reply('did the rest')
+  return reply(`did: ${text.split('\n')[0]}${account}`)
+}
+let stubborn = false
 let waiting
 const lines = readline.createInterface({ input: process.stdin })
+// The end of the input is the end of the conversation, as for the real CLI.
+lines.on('close', () => process.exit(0))
 lines.on('line', (line) => {
   const message = JSON.parse(line)
   if (message.type === 'control_request') {
@@ -158,7 +301,12 @@ lines.on('line', (line) => {
           subtype: 'success',
           request_id: message.request_id,
           response: {
-            rate_limits: { five_hour: { utilization: 42.7, resets_at: '2026-11-20T00:00:00Z' }, seven_day: null },
+            // Each account's own figures; a drawer with nothing in it has none to give.
+            rate_limits: !credential()
+              ? null
+              : credential().email === 'someone@example.com'
+                ? { five_hour: { utilization: 42.7, resets_at: '2026-11-20T00:00:00Z' }, seven_day: null }
+                : { five_hour: { utilization: 77, resets_at: '2026-11-20T01:00:00Z' }, seven_day: { utilization: 12, resets_at: '2026-11-25T00:00:00Z' } },
             session: { model_usage: { m: { contextWindow: 200000 } } },
           },
         },
@@ -222,6 +370,25 @@ lines.on('line', (line) => {
           },
         },
       })
+    } else if (subtype === 'interrupt' && (hanging || slowCard)) {
+      // A scenario card cut short, as the CLI closes an interrupted turn.
+      hanging = false
+      clearTimeout(slowCard)
+      slowCard = undefined
+      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: {} } })
+      out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: '', session_id: `${role}-${process.pid}` })
+    } else if (subtype === 'interrupt' && slowTurn && !stubborn) {
+      // A slow turn stops as the CLI stops one; a stubborn one, or nothing under way, gets no answer.
+      clearTimeout(slowTurn)
+      slowTurn = undefined
+      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: {} } })
+      out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '[Request interrupted by user]' }] } })
+      out({ type: 'result', subtype: 'error_during_execution', session_id: session })
+    } else if (subtype === 'initialize') {
+      // The profile is fetched with the credential in use and written into this config directory's file.
+      const held = credential()
+      if (held) fs.writeFileSync(`${configDir}/.claude.json`, JSON.stringify({ oauthAccount: { emailAddress: held.email, organizationUuid: held.org, organizationName: held.org } }))
+      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: {} } })
     } else if (subtype === 'get_context_usage') {
       out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { totalTokens: 1234, maxTokens: 200000 } } })
     } else if (subtype === 'apply_flag_settings') {
@@ -280,7 +447,8 @@ lines.on('line', (line) => {
   const text = message.message.content.map((block) => block.text ?? '').join('\n')
   said.push({ uuid: message.uuid, text })
   checkpoints.add(message.uuid)
-  out({ type: 'system', subtype: 'init', session_id: session, model: 'fake-model' })
+  out({ type: 'system', subtype: 'init', session_id: role ? `${role}-${process.pid}` : session, model: 'fake-model', fake_account: credential()?.email ?? 'nobody' })
+  if (role) return scenarioTurn(text)
   const finish = (reply) => {
     out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } })
     out({ type: 'result', subtype: 'success', session_id: session })
@@ -300,12 +468,58 @@ lines.on('line', (line) => {
     })
     return
   }
+  if (text.includes('mods')) {
+    // What a mod says while it loads and runs, as CLI 2.1.293 writes it, then a question the mod asks.
+    out({ type: 'system', subtype: 'init', session_id: session, slash_commands: ['compact', 'review'] })
+    out({ type: 'system', subtype: 'ui_invalidate', event: 'ui.render' })
+    out({ type: 'system', subtype: 'ui_status', plugin: 'probe', text: '3 passing' })
+    out({ type: 'system', subtype: 'ui_panes', panes: [{ id: 'blast', title: 'Blast Radius', plugin: 'blast' }] })
+    out({ type: 'system', subtype: 'ui_toast', plugin: 'probe', text: 'done', timeout_ms: 4000 })
+    out({ type: 'system', subtype: 'ui_log', plugin: 'probe', text: 'build finished' })
+    out({
+      type: 'system',
+      subtype: 'commands_changed',
+      commands: [
+        { name: 'compact', description: 'Clear the history', argumentHint: '', aliases: [], builtin: true },
+        { name: 'review', description: 'Review', argumentHint: '' },
+        { name: 'pdf', description: 'PDF files (claude.ai sync)', argumentHint: '', aliases: [] },
+        { name: 'server:prompt (MCP)', description: 'A prompt', argumentHint: '' },
+        { name: 'replay', description: 'Replay the last turn', argumentHint: '<turn>' },
+      ],
+    })
+    waiting = (answer) => finish(`mod answered: ${JSON.stringify(answer.updatedInput?.answers ?? null)}`)
+    out({
+      type: 'control_request',
+      request_id: 'mod-ask-1',
+      request: {
+        subtype: 'can_use_tool',
+        tool_name: 'AskUserQuestion',
+        tool_use_id: 'toolu_plugin_1',
+        input: { questions: [{ question: 'Pick one', header: 'Plugin', options: [{ label: 'Red', description: '' }], multiSelect: false }] },
+      },
+    })
+    return
+  }
+  if (text.includes('limit me')) {
+    // A limit refusing the turn, as the CLI says it: the window first, then the conversation's own answer.
+    out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor(Date.now() / 1000) + 3600 } })
+    out({ type: 'assistant', error: 'rate_limit', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: "You've hit your limit" }] } })
+    out({ type: 'result', subtype: 'success', is_error: true, session_id: session })
+    return
+  }
+  if (text.includes('agents')) {
+    // A turn that leaves an agent working in the background.
+    out({ type: 'system', subtype: 'task_started', task_id: 'agent-1', task_type: 'local_agent', description: 'review' })
+    finish('started an agent')
+    return
+  }
   if (text.includes('unknown control')) {
     waiting = undefined
     out({ type: 'control_request', request_id: 'odd-1', request: { subtype: 'something_new' } })
     return
   }
   if (text.includes('slow turn')) {
+    stubborn = text.includes('stubborn')
     slowTurn = setTimeout(() => {
       slowTurn = undefined
       finish(`slow: ${text}`)

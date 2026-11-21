@@ -479,7 +479,7 @@ const ICONS: Record<string, ReactNode> = {
 }
 
 /** Codeside: rows whose screen has nothing behind it in the extension yet stay out of the menu. */
-const NOT_PORTED: ReadonlySet<MenuScreen> = new Set<MenuScreen>(['accounts', 'remote', 'voice', 'usageStats'])
+const NOT_PORTED: ReadonlySet<MenuScreen> = new Set<MenuScreen>(['remote', 'voice', 'usageStats'])
 const SHOWN = (screen: MenuScreen): boolean => !NOT_PORTED.has(screen)
 
 /**
