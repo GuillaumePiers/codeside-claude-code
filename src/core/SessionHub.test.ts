@@ -510,6 +510,37 @@ describe('SessionHub', () => {
     expect(find('scenarioOutcome')).toEqual({ type: 'scenarioOutcome', ok: false, code: 'runGone' })
   })
 
+  it('runs a scenario: started, live, its timeline, and its conversations kept out of the history', async () => {
+    make()
+    hub!.handle({
+      type: 'scenarioSave',
+      scope: 'project',
+      scenario: { name: 'Round', inputs: [{ id: 'i', name: 'file', label: 'File', placeholder: '', required: true }], stages: [{ id: 'a', title: 'A', repeat: 1, untilDone: false, cards: [{ id: 'c', title: 'Read', prompt: 'read {{file}}', slots: [], dod: '', after: '', model: '', effort: '', permissionMode: '' }] }] },
+    })
+    const id = str((find('scenarioSaved')!.scenario as Message).id)
+    hub!.handle({ type: 'scenarioRun', id, scope: 'project', inputs: {} })
+    expect(await waitFor(() => find('scenarioOutcome'))).toEqual({ type: 'scenarioOutcome', ok: false, code: 'scenarioMissingInput' })
+
+    hub!.handle({ type: 'scenarioRun', id, scope: 'project', inputs: { file: 'a.ts' } })
+    const runId = str((await waitFor(() => find('scenarioStarted'))).runId)
+    expect((all('scenarioLive').at(-1)!.runs as Message[]).map((r) => r.id)).toEqual([runId])
+    hub!.handle({ type: 'scenarioRunDelete', runId })
+    expect(all('scenarioOutcome').at(-1)).toEqual({ type: 'scenarioOutcome', ok: false, code: 'runBusy' })
+
+    const done = await waitFor(() => find('scenarioRun', (m) => (m.run as Message).state === 'done'), 15_000)
+    const run = done.run as { steps: { summary: string; conversationId: string }[]; headConversationId: string }
+    expect(run.steps[0]?.summary).toBe('did: read a.ts')
+    expect((all('scenarioLive').at(-1)!.runs as Message[])).toEqual([])
+    expect((all('scenarios').at(-1)!.runs as Message[]).map((r) => [r.id, r.state])).toEqual([[runId, 'done']])
+
+    // The conversations the run held are not the person's.
+    const folder = path.join(home, 'projects', slugFor(project))
+    writeJsonl(path.join(folder, `${run.steps[0].conversationId}.jsonl`), [{ type: 'user', uuid: 'u1', message: { content: 'read a.ts' } }])
+    writeJsonl(path.join(folder, 'mine.jsonl'), [{ type: 'user', uuid: 'u2', message: { content: 'hello' } }])
+    hub!.handle({ type: 'history' })
+    expect(((await waitFor(() => find('history'))).conversations as Message[]).map((h) => h.id)).toEqual(['mine'])
+  })
+
   it('tells the page when the CLI is missing', async () => {
     make({ executable: path.join(home, 'no-such-claude') }).handle({ type: 'checkAuth' })
     expect(await waitFor(() => find('auth'))).toMatchObject({ installed: false, loggedIn: false })

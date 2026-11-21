@@ -25,7 +25,7 @@ if (process.env.FAKE_CLAUDE_FAIL && words.startsWith(process.env.FAKE_CLAUDE_FAI
 }
 
 if (args[0] === '--help') {
-  out('Usage: claude [options]\n  --setting-sources <sources>  Comma-separated list\n  --allow-dangerously-skip-permissions  Enable bypass\n  --tools <tools...>  Built-in tools')
+  out('Usage: claude [options]\n  --setting-sources <sources>  Comma-separated list\n  --allow-dangerously-skip-permissions  Enable bypass\n  --tools <tools...>  Built-in tools\n  --append-system-prompt <prompt>  Append a system prompt')
   process.exit(0)
 }
 
@@ -176,6 +176,66 @@ const said = []
 /** Messages the file copies were kept for: they survive a cut of the conversation. */
 const checkpoints = new Set()
 let slowTurn
+// A scenario run's sessions: the head and its cards, told apart by the briefing appended to their prompt.
+const appended = args.includes('--append-system-prompt') ? args[args.indexOf('--append-system-prompt') + 1] : ''
+const role = appended.includes('main thread of a scenario run') ? 'head' : appended.includes('one step of a scenario') ? 'card' : ''
+let spent = 0
+let headMode = ''
+let retried = false
+const reply = (text) => {
+  spent += 0.01
+  out({ type: 'assistant', message: { role: 'assistant', id: `msg-${spent}`, content: [{ type: 'text', text }] } })
+  out({ type: 'result', subtype: 'success', is_error: false, result: text, total_cost_usd: spent, usage: { input_tokens: 10, output_tokens: 5 }, session_id: `${role}-${process.pid}` })
+}
+const json = (words, body) => reply(`${words}\n\n\`\`\`json\n${JSON.stringify(body)}\n\`\`\``)
+const ask = (request, then) => {
+  waiting = then
+  out({ type: 'control_request', request_id: `req-${Math.round(spent * 1000)}-${request.tool_name}`, request: { subtype: 'can_use_tool', ...request } })
+}
+const scenarioTurn = (text) => {
+  if (role === 'head') {
+    if (text.includes('Say you have read this')) {
+      headMode = ['SILENT-HEAD', 'NO-OBJECT', 'TRY-WRITE'].find((mark) => text.includes(mark)) ?? ''
+      if (headMode === 'SILENT-HEAD') return
+      if (headMode === 'NO-OBJECT') return reply('I read it, and say so without an object.')
+      if (headMode === 'TRY-WRITE') {
+        return ask({ tool_name: 'Write', tool_use_id: 'w1', input: { file_path: 'x.txt', content: 'x' } }, (first) =>
+          ask({ tool_name: 'Bash', tool_use_id: 'b1', input: { command: 'git status' } }, (second) =>
+            json(`fence: ${first.behavior},${second.behavior}`, { ready: true })))
+      }
+      return json('Ready.', { ready: true })
+    }
+    if (text.includes('had no json object')) return headMode === 'NO-OBJECT' ? reply('Still no object.') : json('Ready.', { ready: true })
+    if (text.includes('Answer with `{"slots": {}}`')) {
+      const names = [...text.matchAll(/^- \*\*([\w-]+)\*\* - /gm)].map((m) => m[1])
+      return json('Filled.', { slots: Object.fromEntries(names.map((name) => [name, `value of ${name}`])) })
+    }
+    if (text.includes('Judge it against its definition of done')) {
+      if (text.includes('please retry') && !retried) {
+        retried = true
+        return json('Not yet.', { retry: 'do the rest' })
+      }
+      if (text.includes('CANNOT')) return json('It could not.', { done: false, reason: 'it could not' })
+      return json('Done.', { done: true, reason: 'it did it', handoff: 'the result' })
+    }
+    if (text.includes('The card has stopped and is waiting for an answer')) {
+      return text.includes('rm -rf') ? json('No.', { allow: false, answer: 'not that' }) : json('Red it is.', { allow: true, answer: 'Red' })
+    }
+    if (text.includes('Answer with `{"again"')) return json('Enough.', { again: false, reason: 'nothing left' })
+    return reply('?')
+  }
+  if (text.includes('ASK-ME')) {
+    const question = { question: 'Which colour?', header: 'Colour', options: [{ label: 'Red', description: '' }, { label: 'Blue', description: '' }], multiSelect: false }
+    return ask({ tool_name: 'AskUserQuestion', tool_use_id: 'q1', input: { questions: [question] } }, (answer) =>
+      reply(`answered: ${JSON.stringify(answer.updatedInput?.answers ?? answer.message ?? null)}`))
+  }
+  if (text.includes('RUN-CMD')) {
+    return ask({ tool_name: 'Bash', tool_use_id: 'c1', input: { command: 'rm -rf build' } }, (answer) => reply(`bash: ${answer.behavior}`))
+  }
+  if (text.includes('HANG')) return
+  if (text === 'do the rest') return reply('did the rest')
+  return reply(`did: ${text.split('\n')[0]}`)
+}
 let stubborn = false
 let waiting
 const lines = readline.createInterface({ input: process.stdin })
@@ -332,7 +392,8 @@ lines.on('line', (line) => {
   const text = message.message.content.map((block) => block.text ?? '').join('\n')
   said.push({ uuid: message.uuid, text })
   checkpoints.add(message.uuid)
-  out({ type: 'system', subtype: 'init', session_id: session, model: 'fake-model', fake_account: credential()?.email ?? 'nobody' })
+  out({ type: 'system', subtype: 'init', session_id: role ? `${role}-${process.pid}` : session, model: 'fake-model', fake_account: credential()?.email ?? 'nobody' })
+  if (role) return scenarioTurn(text)
   const finish = (reply) => {
     out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } })
     out({ type: 'result', subtype: 'success', session_id: session })

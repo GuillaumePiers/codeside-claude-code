@@ -32,6 +32,8 @@ export interface ClaudeProcessOptions {
   ping?: boolean
   /** Added to the environment the CLI inherits. */
   env?: Record<string, string>
+  /** Said to the model on top of its own system prompt (`--append-system-prompt`) - a scenario's briefing. */
+  appendSystemPrompt?: string
   onEvent: (event: Record<string, unknown>) => void
   onStderr: (text: string) => void
   onExit: (code: number) => void
@@ -70,6 +72,7 @@ export class ClaudeProcess {
     ]
     if (options.ping) args.push('--safe-mode', '--permission-mode', 'bypassPermissions')
     if (options.settingSources) args.push('--setting-sources', options.settingSources)
+    if (options.appendSystemPrompt) args.push('--append-system-prompt', options.appendSystemPrompt)
     if (options.allowBypass) args.push('--allow-dangerously-skip-permissions')
     if (options.model) args.push('--model', options.model)
     // 'auto' leaves the choice to the CLI; 'ultracode' starts on xhigh and is switched on live (effortSettings).

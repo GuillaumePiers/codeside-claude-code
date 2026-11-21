@@ -314,7 +314,27 @@ export class SessionHub {
     const accountsDir = options.accountsDir ?? path.join(os.homedir(), '.codeside')
     const runs = new RunStore(accountsDir, options.cwd, options.log)
     this.scenarioConversations = new ScenarioConversations(accountsDir, options.cwd, () => runs.conversations())
-    this.scenarios = new ScenarioDesk(new ScenarioStore(options.cwd, claudeHome(), options.log), runs, options.cwd, options.post)
+    this.scenarios = new ScenarioDesk(new ScenarioStore(options.cwd, claudeHome(), options.log), runs, options.cwd, options.post, {
+      conversations: this.scenarioConversations,
+      log: options.log,
+      launch: async () => {
+        // On the account in use, never another one instead.
+        const env = this.accounts.variables(this.accounts.current())
+        if (!env) return { refused: 'unknown' }
+        return {
+          launch: {
+            executable: this.executable,
+            cwd: options.cwd,
+            env,
+            settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
+            allowBypass: this.flags.allowBypass,
+            appendPrompt: await supportsFlag(this.executable, '--append-system-prompt'),
+            defaultModel: this.settings.starting.model ?? '',
+            defaultEffort: this.settings.starting.effort ?? '',
+          },
+        }
+      },
+    })
     this.accounts = new Accounts({ directory: accountsDir, executable: () => this.executable, cwd: options.cwd, log: options.log })
     this.accountUsage = new AccountUsage({
       accounts: this.accounts,
@@ -801,6 +821,7 @@ export class SessionHub {
     clearTimeout(this.searchWarmUp)
     this.accountDesk.dispose()
     this.accountUsage.dispose()
+    this.scenarios.dispose()
     for (const move of this.moving.values()) clearTimeout(move.timer)
     this.moving.clear()
     if (this.carryOnTimer) clearTimeout(this.carryOnTimer)

@@ -1,24 +1,71 @@
+import type { Scenario } from '../../../webview/src/protocol'
+import { cardRuns, missingInputs, runnable } from '../../../webview/src/scenarios/rules'
 import { readPage, transcriptFile } from '../History'
 import type { RunStore } from './RunStore'
-import { ScenarioStore, normalizeScope } from './ScenarioStore'
+import type { ScenarioConversations } from './ScenarioConversations'
+import { type EngineLaunch, ScenarioEngine } from './ScenarioEngine'
+import { type StoredRun, summarise } from './ScenarioRun'
+import { ScenarioStore, newId, normalizeScope } from './ScenarioStore'
 
 type Message = Record<string, unknown>
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 
+/** Redraw often, write rarely, and say what is going once a second. */
+const REDRAW_MS = 250
+const WRITE_MS = 2_000
+const LIVE_MS = 1_000
+
+/** What a run's start needs from the hub: how to raise its processes, or why it cannot. */
+export type LaunchAnswer = { launch: EngineLaunch } | { refused: string }
+
+export interface ScenarioDeskOptions {
+  launch: () => Promise<LaunchAnswer>
+  conversations: ScenarioConversations
+  log: (line: string) => void
+}
+
+interface Live {
+  engine: ScenarioEngine
+  dirty: boolean
+  lastWrite: number
+}
+
+/** The answers a run starts with: every declared input, empty when not given, and anything else given. */
+const answersOf = (scenario: Scenario, values: Record<string, string>): Record<string, string> => {
+  const declared = scenario.inputs.map((input) => input.name).filter((name) => name.trim())
+  const answers: Record<string, string> = {}
+  for (const name of declared) answers[name] = values[name] ?? ''
+  for (const [name, value] of Object.entries(values)) if (!(name in answers)) answers[name] = value
+  return answers
+}
+
 /**
- * The page's scenario messages. Ported from ScenarioDesk.kt: the shelves, and the runs kept on the disk
- * (opening one, its star, deleting it, reading a step's log). Running comes with the engine.
+ * The page's scenario messages. Ported from ScenarioDesk.kt: the shelves, the runs kept on the disk (opening
+ * one, its star, deleting it, reading a step's log), and the runs going now - started, answered, stopped,
+ * redrawn and written down as they move.
  */
 export class ScenarioDesk {
   private repaired = false
+  private readonly live = new Map<string, Live>()
+  private beat?: NodeJS.Timeout
+  private lastLive = 0
 
   constructor(
     private readonly store: ScenarioStore,
     private readonly runs: RunStore,
     private readonly cwd: string,
     private readonly post: (message: unknown) => void,
+    private readonly options: ScenarioDeskOptions,
   ) {}
+
+  /** The window is going: every run's processes go with it; the records are closed at the next start. */
+  dispose(): void {
+    for (const holder of this.live.values()) holder.engine.abandon()
+    this.live.clear()
+    if (this.beat) clearInterval(this.beat)
+    this.beat = undefined
+  }
 
   /** True when the message was the scenarios'. */
   handle(message: Message): boolean {
@@ -54,18 +101,37 @@ export class ScenarioDesk {
         this.sendList()
         return true
       }
+      case 'scenarioRun':
+        void this.start(str(message.id), str(message.scope), message.inputs)
+        return true
+      case 'scenarioAnswer':
+        this.live.get(str(message.runId))?.engine.answer(message.allow === true, str(message.text))
+        return true
+      case 'scenarioStop':
+        this.live.get(str(message.runId))?.engine.stop()
+        return true
       case 'scenarioOpen': {
+        const going = this.live.get(str(message.runId))?.engine.run
+        if (going) {
+          this.post({ type: 'scenarioRun', run: going })
+          return true
+        }
         const run = this.runs.read(str(message.runId))
         if (run) this.post({ type: 'scenarioRun', run })
         else this.outcome('runGone')
         return true
       }
       case 'scenarioRunDelete':
+        if (this.live.has(str(message.runId))) {
+          this.outcome('runBusy')
+          return true
+        }
         this.runs.delete(str(message.runId))
         this.sendList()
         return true
       case 'scenarioRunStar':
-        if (!this.runs.star(str(message.runId), message.starred === true)) this.outcome('runGone')
+        if (this.live.has(str(message.runId))) this.outcome('runBusy')
+        else if (!this.runs.star(str(message.runId), message.starred === true)) this.outcome('runGone')
         this.sendList()
         return true
       case 'scenarioLog':
@@ -87,7 +153,7 @@ export class ScenarioDesk {
     // A run left "going" by a window that went away is closed once, at the first look.
     if (!this.repaired) {
       this.repaired = true
-      this.runs.repairAbandoned(new Set())
+      this.runs.repairAbandoned(new Set(this.live.keys()))
     }
     this.post({
       type: 'scenarios',
@@ -121,6 +187,109 @@ export class ScenarioDesk {
       ...(page?.cursor ? { cursor: page.cursor } : {}),
       ...(before ? { before } : {}),
     })
+  }
+
+  // --- Running ------------------------------------------------------------------------------------------
+
+  private async start(id: string, scope: string, given: unknown): Promise<void> {
+    const scenario = this.store.find(id, scope)
+    if (!scenario) return this.outcome('scenarioGone')
+    if (!runnable(scenario)) return this.outcome('scenarioBroken')
+    const values: Record<string, string> = {}
+    if (given && typeof given === 'object') for (const [name, value] of Object.entries(given)) if (typeof value === 'string') values[name] = value
+    if (missingInputs(scenario, values).length > 0) return this.outcome('scenarioMissingInput')
+    const answer = await this.options.launch()
+    if ('refused' in answer) return this.outcome(answer.refused)
+
+    const record: StoredRun = {
+      id: newId(),
+      scenarioId: scenario.id,
+      scenarioName: scenario.name,
+      scope: scenario.scope,
+      snapshot: scenario,
+      startedAt: Date.now(),
+      finishedAt: 0,
+      state: 'starting',
+      runFrom: '',
+      inputs: answersOf(scenario, values),
+      total: cardRuns(scenario),
+      headConversationId: '',
+      steps: [],
+      notes: [],
+      question: null,
+      failure: '',
+      error: '',
+      cost: 0,
+      tokens: 0,
+    }
+    const holder: Live = {
+      engine: new ScenarioEngine({
+        launch: answer.launch,
+        run: record,
+        onChange: () => {
+          holder.dirty = true
+        },
+        onFinished: (finished) => this.ended(finished),
+        noteConversation: (conversation) => this.options.conversations.note(conversation),
+        log: this.options.log,
+      }),
+      dirty: false,
+      lastWrite: Date.now(),
+    }
+    this.live.set(record.id, holder)
+    this.runs.keep(record)
+    this.post({ type: 'scenarioStarted', runId: record.id })
+    this.sendLive()
+    this.startBeating()
+    try {
+      holder.engine.begin()
+    } catch (error) {
+      this.options.log(`scenarios: a run would not start: ${String(error)}`)
+      holder.engine.abandon()
+      this.live.delete(record.id)
+      this.runs.keep({ ...record, state: 'failed', failure: 'crashed', finishedAt: Date.now() })
+      this.sendLive()
+    }
+    this.sendList()
+  }
+
+  private ended(record: StoredRun): void {
+    this.live.delete(record.id)
+    this.runs.keep(record)
+    this.post({ type: 'scenarioRun', run: record })
+    this.sendLive()
+    this.sendList()
+    if (this.live.size === 0 && this.beat) {
+      clearInterval(this.beat)
+      this.beat = undefined
+    }
+  }
+
+  private startBeating(): void {
+    if (this.beat) return
+    this.beat = setInterval(() => this.pulse(), REDRAW_MS)
+    this.beat.unref()
+  }
+
+  /** The heartbeat of the runs going: their timelines redrawn as they move, their records written every couple of seconds. */
+  private pulse(): void {
+    const now = Date.now()
+    if (now - this.lastLive >= LIVE_MS) this.sendLive()
+    for (const holder of this.live.values()) {
+      if (!holder.dirty) continue
+      holder.dirty = false
+      this.post({ type: 'scenarioRun', run: holder.engine.run })
+      if (now - holder.lastWrite >= WRITE_MS) {
+        holder.lastWrite = now
+        this.runs.keep(holder.engine.run, now)
+      }
+    }
+  }
+
+  /** What is going right now, as summaries - a few hundred bytes, for every screen not on a timeline. */
+  private sendLive(): void {
+    this.lastLive = Date.now()
+    this.post({ type: 'scenarioLive', runs: [...this.live.values()].map((holder) => summarise(holder.engine.run)) })
   }
 
   private outcome(code: string): void {
