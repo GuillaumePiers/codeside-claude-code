@@ -157,6 +157,63 @@ describe('SessionHub', () => {
     expect(find('searchResults', (m) => m.id === 'ai4')).toBeUndefined()
   })
 
+  it("handles a mod's lines: drops the redraws, keeps its states, adds its commands, draws its question", async () => {
+    make()
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'mods' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).subtype === 'acc_mod_question'))
+    const subtypes = all('agent').map((m) => (m.event as Message).subtype)
+    expect(subtypes).not.toContain('ui_invalidate')
+    expect(subtypes).not.toContain('commands_changed')
+    expect(subtypes).toEqual(expect.arrayContaining(['ui_status', 'ui_panes', 'ui_toast', 'ui_log']))
+    expect(find('addedCommands')).toEqual({ type: 'addedCommands', hints: { replay: { description: 'Replay the last turn', argumentHint: '<turn>' } } })
+    expect(find('agent', (m) => (m.event as Message).subtype === 'acc_mod_question')?.event).toMatchObject({
+      tool_use_id: 'toolu_plugin_1',
+      input: { questions: [expect.objectContaining({ question: 'Pick one' })] },
+    })
+
+    // A page that reloads is handed what the mods have standing - not the toast, not the log.
+    posted = []
+    hub!.handle({ type: 'ready' })
+    await waitFor(() => find('init'))
+    expect(all('agent').filter((m) => !m.replay).map((m) => (m.event as Message).subtype)).toEqual(['ui_status', 'ui_panes'])
+    expect(find('addedCommands')).toBeDefined()
+
+    // The question is answered the way any question is.
+    hub!.handle({ type: 'askAnswer', sessionId: 't1', id: 'toolu_plugin_1', answers: { 'Pick one': 'Red' } })
+    expect(find('askResolved')).toEqual({ type: 'askResolved', sessionId: 't1', id: 'toolu_plugin_1', outcome: 'answered' })
+    await waitFor(() => find('agent', (m) => ((m.event as { message?: { content?: { text?: string }[] } }).message?.content?.[0]?.text ?? '').startsWith('mod answered')))
+
+    // The tab closed: its mods' commands leave the hint.
+    posted = []
+    hub!.handle({ type: 'closeSession', sessionId: 't1' })
+    expect(find('addedCommands')).toEqual({ type: 'addedCommands', hints: {} })
+  })
+
+  it('clears what the mods had standing when their process ends', async () => {
+    make()
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'mods' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).subtype === 'acc_mod_question'))
+    posted = []
+    hub!.handle({ type: 'kill', sessionId: 't1' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).subtype === 'ui_panes'))
+    expect(all('agent').map((m) => m.event)).toEqual(
+      expect.arrayContaining([
+        { type: 'system', subtype: 'ui_status', plugin: 'probe', text: null },
+        { type: 'system', subtype: 'ui_panes', panes: [] },
+      ]),
+    )
+  })
+
+  it('tells the page which side the panel stands on', async () => {
+    let side: 'left' | 'right' | 'bottom' = 'left'
+    make({ editor: { isDark: () => true, language: () => 'en', monoFamily: () => '', snapshot: () => undefined, dockSide: () => side } as unknown as HubOptions['editor'] })
+    hub!.handle({ type: 'ready' })
+    expect(await waitFor(() => find('dockAnchor'))).toEqual({ type: 'dockAnchor', anchor: 'left' })
+    side = 'right'
+    hub!.dockChanged()
+    expect(all('dockAnchor').at(-1)).toEqual({ type: 'dockAnchor', anchor: 'right' })
+  })
+
   it('tells the page when the CLI is missing', async () => {
     make({ executable: path.join(home, 'no-such-claude') }).handle({ type: 'checkAuth' })
     expect(await waitFor(() => find('auth'))).toMatchObject({ installed: false, loggedIn: false })

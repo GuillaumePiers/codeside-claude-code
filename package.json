@@ -34,7 +34,8 @@
         {
           "type": "webview",
           "id": "codeside.panel",
-          "name": "Claude Code"
+          "name": "Claude Code",
+          "icon": "media/codeside.svg"
         }
       ]
     },
@@ -79,6 +80,18 @@
           "type": "string",
           "default": "",
           "description": "Path to the claude executable. Leave empty to use the one on your PATH."
+        },
+        "codeside.dockSide": {
+          "type": "string",
+          "enum": ["auto", "left", "right", "bottom"],
+          "enumDescriptions": [
+            "The side of the primary side bar (workbench.sideBar.location).",
+            "The panel stands on the left of the editor.",
+            "The panel stands on the right of the editor (the secondary side bar, for instance).",
+            "The panel stands under the editor (the bottom panel)."
+          ],
+          "default": "auto",
+          "description": "Where the Codeside panel stands, so it draws its edge on the editor's side. VSCode does not tell a view where it was moved."
         }
       }
     },

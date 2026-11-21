@@ -17,6 +17,7 @@ import { type Entry as ConfigEntry, commandFor, parseCatalog, settingsOf } from 
 import { BUILT_IN_INSTRUCTIONS, improvePrompt } from './Improver'
 import { agentTranscript } from './Agents'
 import { DebugTrail, debugReport } from './Feedback'
+import { AddedCommands, ModStates, changedCommands, clearedState, isModQuestion, modKindOf, modQuestionEvent, modSlotOf } from './Mods'
 import { SearchIndex, transcriptsOf } from './search/SearchIndex'
 import { snippetAround, type Hit } from './search/TextIndex'
 import { AiRuns } from './search/AiRuns'
@@ -98,6 +99,8 @@ export interface HubOptions {
   editor?: {
     /** Whether the editor's colour theme is dark, for the panel's "as in the editor" theme. */
     isDark: () => boolean
+    /** Which side of the window the panel stands on - where the page draws its edge towards the editor. */
+    dockSide?: () => 'left' | 'right' | 'bottom'
     /** The editor's display language, e.g. 'fr'. */
     language: () => string
     /** The editor's code font, used for code in the panel. */
@@ -243,6 +246,10 @@ export class SessionHub {
   private filesSentAt = 0
   private readonly closed = new ClosedTabs()
   private readonly trail = new DebugTrail()
+  /** What each tab's mods have standing (a status per mod, the panes they hold open) - see Mods.ts. */
+  private readonly modStates = new ModStates()
+  /** The commands mods registered after their process's first catalogue, for the `/` hint. */
+  private readonly addedCommands = new AddedCommands()
   private searchIndexOf?: SearchIndex
   /** The model's searches under way, by request: a cancel may come before the process does. */
   private readonly aiRuns = new AiRuns<() => void>((stop) => stop())
@@ -328,6 +335,12 @@ export class SessionHub {
   /** The editor's theme changed: the panel follows it unless a theme was chosen in its settings. */
   themeChanged(): void {
     this.options.post(this.themeMessage())
+  }
+
+  /** The panel was moved to another side, or the side it is taken to stand on was changed in the settings. */
+  dockChanged(): void {
+    const side = this.options.editor?.dockSide?.()
+    if (side) this.options.post({ type: 'dockAnchor', anchor: side })
   }
 
   handle(message: Message): void {
@@ -744,6 +757,9 @@ export class SessionHub {
       ...[...this.tabs.values()].map((tab) => ({ type: 'sessionTitle', sessionId: tab.id, title: tab.title })),
     ])
     this.replayTabs()
+    for (const tab of this.tabs.values()) for (const event of this.modStates.of(tab.id)) this.options.post({ type: 'agent', sessionId: tab.id, event })
+    if (Object.keys(this.addedCommands.all()).length > 0) this.sendAddedCommands()
+    this.dockChanged()
     this.sendCommandHints()
     void this.sendProject()
     this.options.post(this.newTabDefaults())
@@ -1828,6 +1844,8 @@ export class SessionHub {
     tab?.process?.kill()
     this.tabs.delete(sessionId)
     this.trail.forget(sessionId)
+    this.modStates.clear(sessionId)
+    if (this.addedCommands.forget(sessionId)) this.sendAddedCommands()
     this.queue.clear(sessionId)
     this.stats.noteSessionClosed(sessionId)
     delete this.drafts[sessionId]
@@ -1839,6 +1857,9 @@ export class SessionHub {
   private start(tab: Tab): ClaudeProcess {
     this.options.log(`starting claude for ${tab.id}`)
     this.trail.note(tab.id, `started${tab.conversationId ? ' (resume)' : ''}`)
+    // The mods run inside the process: a new one loads them anew, and what the old one had standing goes.
+    this.letModsGo(tab)
+    if (this.addedCommands.forget(tab.id)) this.sendAddedCommands()
     const process = new ClaudeProcess({
       executable: this.executable,
       cwd: this.options.cwd,
@@ -1864,6 +1885,7 @@ export class SessionHub {
         if (tab.process !== process) return
         tab.process = undefined
         this.withdrawAll(tab)
+        this.letModsGo(tab)
         this.setStatus(tab, 'idle')
         if (code !== 0) this.options.post({ type: 'processExited', sessionId: tab.id, exitCode: code })
       },
@@ -1894,6 +1916,27 @@ export class SessionHub {
     if (event.subtype === 'control_request_progress') {
       this.sideProgress(tab, event)
       return
+    }
+
+    // A mod speaking to a surface this side never attached: kept, sent or dropped by its kind (see Mods.ts).
+    const modKind = modKindOf(event)
+    if (modKind) {
+      if (modKind === 'drop') return
+      if (modKind === 'state') {
+        const slot = modSlotOf(event)
+        if (slot) this.modStates.keep(tab.id, slot, event)
+      }
+      this.options.post({ type: 'agent', sessionId: tab.id, event })
+      return
+    }
+    // The later catalogue says what a mod registered after the first one, and goes no further: nobody draws it.
+    const changed = changedCommands(event)
+    if (changed) {
+      if (this.addedCommands.noteChanged(tab.id, changed)) this.sendAddedCommands()
+      return
+    }
+    if (event.type === 'system' && event.subtype === 'init' && Array.isArray(event.slash_commands)) {
+      this.addedCommands.noteCatalogue(tab.id, event.slash_commands.map(String))
     }
 
     if (event.type === 'system' && event.subtype === 'init' && typeof event.session_id === 'string') {
@@ -2114,6 +2157,10 @@ export class SessionHub {
     }
     if (request.toolName === ASK_TOOL && request.toolUseId && Array.isArray(request.input.questions)) {
       this.asks.set(request.toolUseId, { tab, request })
+      // A mod's question has no call in the conversation for the feed to draw its card from.
+      if (isModQuestion(request.toolUseId)) {
+        this.options.post({ type: 'agent', sessionId: tab.id, event: modQuestionEvent(request.toolUseId, request.input) })
+      }
       return
     }
 
@@ -2208,6 +2255,18 @@ export class SessionHub {
   }
 
   /** Everything a tab was waiting on goes when its process does. */
+  /** The process whose mods put a state on the screen is gone or replaced: take the state off. */
+  private letModsGo(tab: Tab): void {
+    for (const slot of this.modStates.clear(tab.id)) {
+      const event = clearedState(slot)
+      if (event) this.options.post({ type: 'agent', sessionId: tab.id, event })
+    }
+  }
+
+  private sendAddedCommands(): void {
+    this.options.post({ type: 'addedCommands', hints: this.addedCommands.all() })
+  }
+
   private withdrawAll(tab: Tab): void {
     for (const [id, pending] of this.permissions) if (pending.tab === tab) this.withdraw(id)
     for (const cards of [this.plans, this.asks]) {

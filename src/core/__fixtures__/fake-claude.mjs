@@ -300,6 +300,38 @@ lines.on('line', (line) => {
     })
     return
   }
+  if (text.includes('mods')) {
+    // What a mod says while it loads and runs, as CLI 2.1.293 writes it, then a question the mod asks.
+    out({ type: 'system', subtype: 'init', session_id: session, slash_commands: ['compact', 'review'] })
+    out({ type: 'system', subtype: 'ui_invalidate', event: 'ui.render' })
+    out({ type: 'system', subtype: 'ui_status', plugin: 'probe', text: '3 passing' })
+    out({ type: 'system', subtype: 'ui_panes', panes: [{ id: 'blast', title: 'Blast Radius', plugin: 'blast' }] })
+    out({ type: 'system', subtype: 'ui_toast', plugin: 'probe', text: 'done', timeout_ms: 4000 })
+    out({ type: 'system', subtype: 'ui_log', plugin: 'probe', text: 'build finished' })
+    out({
+      type: 'system',
+      subtype: 'commands_changed',
+      commands: [
+        { name: 'compact', description: 'Clear the history', argumentHint: '', aliases: [], builtin: true },
+        { name: 'review', description: 'Review', argumentHint: '' },
+        { name: 'pdf', description: 'PDF files (claude.ai sync)', argumentHint: '', aliases: [] },
+        { name: 'server:prompt (MCP)', description: 'A prompt', argumentHint: '' },
+        { name: 'replay', description: 'Replay the last turn', argumentHint: '<turn>' },
+      ],
+    })
+    waiting = (answer) => finish(`mod answered: ${JSON.stringify(answer.updatedInput?.answers ?? null)}`)
+    out({
+      type: 'control_request',
+      request_id: 'mod-ask-1',
+      request: {
+        subtype: 'can_use_tool',
+        tool_name: 'AskUserQuestion',
+        tool_use_id: 'toolu_plugin_1',
+        input: { questions: [{ question: 'Pick one', header: 'Plugin', options: [{ label: 'Red', description: '' }], multiSelect: false }] },
+      },
+    })
+    return
+  }
   if (text.includes('unknown control')) {
     waiting = undefined
     out({ type: 'control_request', request_id: 'odd-1', request: { subtype: 'something_new' } })
