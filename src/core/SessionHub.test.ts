@@ -363,6 +363,73 @@ describe('SessionHub', () => {
       expect(fs.existsSync(path.join(home, 'codeside', 'usage', id))).toBe(true)
     })
 
+    const carryOnOf = (sessionId: string, after = 0): Message | undefined =>
+      posted.slice(after).find((m) => m.type === 'promptEcho' && m.sessionId === sessionId && m.auto)
+
+    it('carries on by itself a turn stopped to move it, before the queued message', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ editor: withTerminal(), accountPollMs: 20 })
+      await addAccount()
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'very slow turn' })
+      await waitFor(() => initOf('t1'))
+      hub!.handle({ type: 'queuePrompt', sessionId: 't1', id: 'q1', text: 'after the move' })
+      hub!.handle({ type: 'accountUse', id: '' })
+
+      const echo = await waitFor(() => carryOnOf('t1'))
+      expect(echo).toMatchObject({ auto: 'accountSwitch' })
+      expect(str(echo.text)).toMatch(/^<panel-carry-on reason="accountSwitch">The interruption above was an automatic switch/)
+      // The queued message goes after the carry-on's turn, not with it.
+      const queued = await waitFor(() => find('promptEcho', (m) => m.id === 'q1'))
+      expect(posted.indexOf(queued)).toBeGreaterThan(posted.indexOf(echo))
+    })
+
+    it('waits out a limit, holds the queue meanwhile, and carries on at once on another account', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ editor: withTerminal(), accountPollMs: 20 })
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'limit me' })
+      const wait = await waitFor(() => find('carryOnWait', (m) => m.sessionId === 't1'))
+      expect(Number(wait.until)).toBeGreaterThan(Date.now() + 3_500_000)
+      expect(wait.guess).toBeUndefined()
+
+      hub!.handle({ type: 'queuePrompt', sessionId: 't1', id: 'q1', text: 'later' })
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(find('promptEcho', (m) => m.id === 'q1')).toBeUndefined()
+
+      // "Don't carry on": the screen loses the wait, the queue still waits for the reset.
+      hub!.handle({ type: 'cancelCarryOn', sessionId: 't1' })
+      expect(all('carryOnWait').at(-1)).toEqual({ type: 'carryOnWait', sessionId: 't1' })
+      expect(find('promptEcho', (m) => m.id === 'q1')).toBeUndefined()
+
+      // A new account: the work goes on there at once, in the limit's words.
+      hub!.handle({ type: 'prompt', sessionId: 't2', id: 'p2', text: 'limit me' })
+      await waitFor(() => find('carryOnWait', (m) => m.sessionId === 't2'))
+      await addAccount()
+      const echo = await waitFor(() => carryOnOf('t2'))
+      expect(str(echo.text)).toContain('has since moved to another account')
+    })
+
+    it('carries on after a restart only when background agents were lost', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ editor: withTerminal(), accountPollMs: 20 })
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'agents' })
+      hub!.handle({ type: 'prompt', sessionId: 't2', id: 'p2', text: 'hello' })
+      await waitFor(() => (all('status').filter((m) => m.state === 'idle').length >= 2 ? true : undefined))
+      await addAccount()
+      const echo = await waitFor(() => carryOnOf('t1'))
+      expect(echo).toMatchObject({ auto: 'restart' })
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(carryOnOf('t2')).toBeUndefined()
+    })
+
+    it('forgets what was owed when somebody speaks', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make()
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'limit me' })
+      await waitFor(() => find('carryOnWait', (m) => m.sessionId === 't1' && m.until !== undefined))
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: 'hello' })
+      expect(all('carryOnWait').at(-1)).toEqual({ type: 'carryOnWait', sessionId: 't1' })
+    })
+
     it('says why an account could not be added, and never runs a turn on a drawer that is gone', async () => {
       process.env.FAKE_CLAUDE_HOME = home
       make({ accountPollMs: 20 })

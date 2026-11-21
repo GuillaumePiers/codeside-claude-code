@@ -384,6 +384,19 @@ lines.on('line', (line) => {
     })
     return
   }
+  if (text.includes('limit me')) {
+    // A limit refusing the turn, as the CLI says it: the window first, then the conversation's own answer.
+    out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor(Date.now() / 1000) + 3600 } })
+    out({ type: 'assistant', error: 'rate_limit', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: "You've hit your limit" }] } })
+    out({ type: 'result', subtype: 'success', is_error: true, session_id: session })
+    return
+  }
+  if (text.includes('agents')) {
+    // A turn that leaves an agent working in the background.
+    out({ type: 'system', subtype: 'task_started', task_id: 'agent-1', task_type: 'local_agent', description: 'review' })
+    finish('started an agent')
+    return
+  }
   if (text.includes('unknown control')) {
     waiting = undefined
     out({ type: 'control_request', request_id: 'odd-1', request: { subtype: 'something_new' } })

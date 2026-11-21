@@ -17,6 +17,7 @@ import { type Entry as ConfigEntry, commandFor, parseCatalog, settingsOf } from 
 import { BUILT_IN_INSTRUCTIONS, improvePrompt } from './Improver'
 import { agentTranscript } from './Agents'
 import { DebugTrail, debugReport } from './Feedback'
+import { type CarryOnReason, CarryOns, carryOnWords, forAgent, helpersAtWork, isDue, isLimitRefusal, limitAcross, limitWait, rateLimitOf } from './CarryOns'
 import { Accounts } from './accounts/Accounts'
 import { AccountDesk } from './accounts/AccountDesk'
 import { AccountUsage } from './accounts/AccountUsage'
@@ -290,6 +291,15 @@ export class SessionHub {
   private readonly moving = new Map<string, { process: ClaudeProcess; timer: NodeJS.Timeout }>()
   /** Tabs to raise again on their account's new drawer once their turn ends. */
   private readonly renewing = new Set<string>()
+  /** Work stopped for a reason that is nobody's, carried on by the panel itself (see CarryOns.ts). */
+  private readonly carryOns = new CarryOns((sessionId) => this.carryOnChanged(sessionId))
+  /** When the limit that stopped a tab's work resets, as its last `rate_limit_event` said. */
+  private readonly limitStops = new Map<string, number | undefined>()
+  /** Background agents a tab's process holds and has not heard the end of, and when any was last heard. */
+  private readonly helpers = new Map<string, { pending: Set<string>; heard: number }>()
+  /** The wait each tab's screen shows, so only a change is said. */
+  private readonly shownWaits = new Map<string, number | undefined>()
+  private carryOnTimer?: NodeJS.Timeout
   private disposed = false
 
   constructor(private readonly options: HubOptions) {
@@ -488,7 +498,12 @@ export class SessionHub {
         this.historyPage(sessionId, str(message.before) || undefined)
         return
       case 'stop':
+        // Stop means "not now": nothing is carried on into the tab by itself.
+        this.carryOns.cancel(sessionId)
         this.tabs.get(sessionId)?.process?.interrupt()
+        return
+      case 'cancelCarryOn':
+        this.carryOns.cancel(sessionId)
         return
       case 'kill':
         this.tabs.get(sessionId)?.process?.kill()
@@ -777,6 +792,7 @@ export class SessionHub {
     this.accountUsage.dispose()
     for (const move of this.moving.values()) clearTimeout(move.timer)
     this.moving.clear()
+    if (this.carryOnTimer) clearTimeout(this.carryOnTimer)
     this.aiRuns.stopAll()
     for (const tab of this.tabs.values()) tab.process?.kill()
     this.tabs.clear()
@@ -818,6 +834,8 @@ export class SessionHub {
     if (Object.keys(this.addedCommands.all()).length > 0) this.sendAddedCommands()
     this.dockChanged()
     this.accountDesk.sendList(false)
+    this.shownWaits.clear()
+    for (const tab of this.tabs.values()) this.carryOnChanged(tab.id)
     this.sendCommandHints()
     void this.sendProject()
     this.options.post(this.newTabDefaults())
@@ -1248,8 +1266,10 @@ export class SessionHub {
   }
 
   /** The message into the process, with nothing decided about it any more: the queue sends through here too. */
-  private deliver(tab: Tab, entry: QueueEntry & { uuid?: string }): void {
+  private deliver(tab: Tab, entry: QueueEntry & { uuid?: string }, auto?: CarryOnReason): void {
     const sessionId = tab.id
+    // Somebody spoke: whatever the panel meant to say by itself is not owed any more.
+    if (!auto) this.carryOns.drop(sessionId)
     // The name the message goes into the conversation under, and the one a rewind finds it by.
     const uuid = entry.uuid && UUID.test(entry.uuid) ? entry.uuid : randomUUID()
     // Said into a running turn: the CLI files it between the turn's steps.
@@ -1266,9 +1286,12 @@ export class SessionHub {
       quotes: entry.quotes,
       ...(steering ? { steering: true } : {}),
       ...(entry.editor ? { editor: entry.editor } : {}),
+      ...(auto ? { auto } : {}),
     })
-    this.options.post({ type: 'promptReceived', sessionId, id: entry.id })
-    this.stats.notePrompt(sessionId, entry.text, entry.images.length)
+    if (!auto) {
+      this.options.post({ type: 'promptReceived', sessionId, id: entry.id })
+      this.stats.notePrompt(sessionId, entry.text, entry.images.length)
+    }
     this.setStatus(tab, 'running')
 
     // Unsaved files are written first, so the agent reads what is on screen (see editor-sync in the original).
@@ -1319,6 +1342,20 @@ export class SessionHub {
   /** The next queued message, when the tab is free to take it. */
   private runQueued(tab: Tab): void {
     if (tab.status === 'running' || !this.tabs.has(tab.id) || this.rewinding.has(tab.id)) return
+    // The panel's own word goes first: the queue was written "after this work", and this is that work's end.
+    const owed = this.carryOns.of(tab.id)
+    const now = Date.now()
+    if (owed && isDue(owed, now)) {
+      const due = this.carryOns.take(tab.id, now)
+      // Only into a conversation the tab has: a fresh one has nothing to carry on.
+      if (due && !due.silent && tab.conversationId) {
+        this.deliver(tab, { id: randomUUID(), text: forAgent(due.reason, carryOnWords(due, this.panelLanguage())), images: [] }, due.reason)
+        return
+      }
+    } else if (owed?.reason === 'limit') {
+      // The queue would meet the same refusal: it waits for the reset too.
+      return
+    }
     const next = this.queue.take(tab.id)
     if (!next) return
     this.options.post(this.queue.message(tab.id))
@@ -1432,11 +1469,10 @@ export class SessionHub {
 
   /** The tab's process raised again on the same conversation, and its servers asked for once it is up. */
   private restartProcess(tab: Tab): void {
-    const old = tab.process
-    tab.process = undefined
-    old?.kill()
+    this.dropProcess(tab)
     this.start(tab)
     this.later(3_000, () => void this.mcpList(tab.id))
+    this.runQueued(tab)
   }
 
   private async stopTask(sessionId: string, taskId: string): Promise<void> {
@@ -1554,6 +1590,7 @@ export class SessionHub {
 
     const queuedAtPress = conversation ? this.queue.of(sessionId).map((entry) => entry.id) : []
     if (conversation) this.rewinding.add(sessionId)
+    if (conversation) this.carryOns.drop(sessionId)
     let stopped = false
     try {
       const process = tab.process ?? this.start(tab)
@@ -1936,6 +1973,10 @@ export class SessionHub {
     this.modStates.clear(sessionId)
     if (this.addedCommands.forget(sessionId)) this.sendAddedCommands()
     this.queue.clear(sessionId)
+    this.carryOns.drop(sessionId)
+    this.limitStops.delete(sessionId)
+    this.helpers.delete(sessionId)
+    this.shownWaits.delete(sessionId)
     this.stats.noteSessionClosed(sessionId)
     delete this.drafts[sessionId]
     this.options.post(this.sessionsMessage())
@@ -2053,6 +2094,8 @@ export class SessionHub {
       }
     }
 
+    this.noteCarryOnFacts(tab, event)
+
     // Every event goes to the page untouched: it decides on its own what to draw (see feed/build.ts).
     this.options.post({ type: 'agent', sessionId: tab.id, event })
     if (event.type !== 'stream_event') this.stats.noteEvent(tab.id, event)
@@ -2126,10 +2169,16 @@ export class SessionHub {
   private moveTab(tab: Tab): void {
     const process = tab.process
     if (!process || this.moving.get(tab.id)?.process === process) return
+    // A limit's wait goes on at once on the other account.
+    const owed = this.carryOns.of(tab.id)
+    if (owed?.reason === 'limit') this.carryOns.set(tab.id, limitAcross(owed))
     if (tab.status !== 'running') {
       this.dropProcess(tab)
+      this.runQueued(tab)
       return
     }
+    // Marked now rather than when the move lands: the stop is already on its way to the CLI.
+    this.carryOns.owe(tab.id, { reason: 'accountSwitch' })
     process.interrupt()
     this.options.post({ type: 'turnStopped', sessionId: tab.id, reason: 'account' })
     const timer = setTimeout(() => {
@@ -2156,6 +2205,71 @@ export class SessionHub {
     if (this.renewing.delete(tab.id) && tab.process) this.dropProcess(tab)
   }
 
+  /**
+   * What the stream says that a carry-on is decided by: when a limit resets, a turn the limit refused, a
+   * turn that went through, and the background agents the process holds.
+   */
+  private noteCarryOnFacts(tab: Tab, event: Record<string, unknown>): void {
+    const now = Date.now()
+    const limit = rateLimitOf(event, now)
+    if (limit?.stopped) this.limitStops.set(tab.id, limit.resetsAt)
+    if (isLimitRefusal(event)) {
+      const wait = limitWait(now, this.limitStops.get(tab.id), this.carryOns.lastSaid(tab.id))
+      this.limitStops.delete(tab.id)
+      if (wait) this.carryOns.owe(tab.id, wait)
+    }
+    if (event.type === 'result' && event.is_error !== true && event.subtype === 'success') this.carryOns.answered(tab.id)
+
+    const taskId = str(event.task_id)
+    const helping = event.type === 'system' && typeof event.subtype === 'string' && event.subtype.startsWith('task_')
+    if (!helping && !(typeof event.parent_tool_use_id === 'string' && event.parent_tool_use_id)) return
+    let helpers = this.helpers.get(tab.id)
+    if (!helpers) this.helpers.set(tab.id, (helpers = { pending: new Set(), heard: 0 }))
+    helpers.heard = now
+    // A terminal command is not an agent: nobody waits for a dev server's report.
+    if (event.subtype === 'task_started' && taskId && event.task_type !== 'local_bash') helpers.pending.add(taskId)
+    if (event.subtype === 'task_notification' && taskId) helpers.pending.delete(taskId)
+  }
+
+  /** The wait a tab's screen shows, said when it changes, and the clock that keeps the carry-ons. */
+  private carryOnChanged(sessionId: string): void {
+    const owed = this.carryOns.of(sessionId)
+    const now = Date.now()
+    const until = owed?.reason === 'limit' && !owed.silent && owed.notBefore !== undefined && owed.notBefore > now ? owed.notBefore : undefined
+    if (this.shownWaits.get(sessionId) !== until && (until !== undefined || this.shownWaits.has(sessionId))) {
+      this.options.post({ type: 'carryOnWait', sessionId, ...(until !== undefined ? { until, ...(owed?.guess ? { guess: true } : {}) } : {}) })
+    }
+    if (until === undefined) this.shownWaits.delete(sessionId)
+    else this.shownWaits.set(sessionId, until)
+    this.scheduleCarryOns()
+  }
+
+  /**
+   * A tick at the next carry-on, and at least every minute: a timer counts the time the machine was awake,
+   * and a laptop that slept through the night would wake with the limit reset and the timer hours ahead.
+   */
+  private scheduleCarryOns(): void {
+    if (this.carryOnTimer) clearTimeout(this.carryOnTimer)
+    this.carryOnTimer = undefined
+    const next = this.carryOns.nextAt()
+    if (next === undefined || this.disposed) return
+    this.carryOnTimer = setTimeout(() => {
+      this.carryOnTimer = undefined
+      for (const id of this.carryOns.due(Date.now())) {
+        const tab = this.tabs.get(id)
+        if (tab) this.runQueued(tab)
+        else this.carryOns.drop(id)
+      }
+      this.scheduleCarryOns()
+    }, Math.max(0, Math.min(next - Date.now(), 60_000)))
+    this.carryOnTimer.unref()
+  }
+
+  /** The language the panel speaks: chosen in its settings, else the editor's. */
+  private panelLanguage(): string {
+    return this.settings.value.language || this.ideLanguage()
+  }
+
   /** An account signed in again into a new drawer: its live processes still read the deleted one. */
   private relaunchOn(id: string): void {
     for (const tab of this.tabs.values()) {
@@ -2174,6 +2288,10 @@ export class SessionHub {
     const old = tab.process
     if (!old) return
     tab.process = undefined
+    // Background agents die with the process; the agent would wait for their reports for ever.
+    const helpers = this.helpers.get(tab.id)
+    this.helpers.delete(tab.id)
+    if (helpers && helpersAtWork(helpers.pending.size, helpers.heard, Date.now())) this.carryOns.owe(tab.id, { reason: 'restart' })
     this.withdrawAll(tab)
     this.letModsGo(tab)
     old.kill()
