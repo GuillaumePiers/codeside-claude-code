@@ -449,6 +449,28 @@ describe('SessionHub', () => {
     })
   })
 
+  it('keeps the scenarios on their shelves and answers the screen', () => {
+    make()
+    hub!.handle({ type: 'scenarios' })
+    expect(find('scenarios')).toEqual({ type: 'scenarios', scenarios: [], runs: [], schedules: [], canShare: true })
+
+    hub!.handle({ type: 'scenarioSave', scope: 'project', scenario: { name: 'Round', stages: [], inputs: [] } })
+    const saved = find('scenarioSaved')!.scenario as Message
+    expect(saved).toMatchObject({ name: 'Round', scope: 'project' })
+    expect(fs.existsSync(path.join(project, '.claude', 'scenarios', `${str(saved.id)}.json`))).toBe(true)
+    expect((all('scenarios').at(-1)!.scenarios as Message[]).map((s) => s.name)).toEqual(['Round'])
+
+    hub!.handle({ type: 'scenarioDuplicate', id: str(saved.id), scope: 'project' })
+    hub!.handle({ type: 'scenarioPlace', id: str(saved.id), from: 'project', to: 'user', before: '' })
+    expect((all('scenarios').at(-1)!.scenarios as Message[]).map((s) => [s.name, s.scope])).toEqual([['Round copy', 'project'], ['Round', 'user']])
+    expect(fs.existsSync(path.join(home, 'scenarios', `${str(saved.id)}.json`))).toBe(true)
+
+    hub!.handle({ type: 'scenarioFetch', id: str(saved.id), scope: 'user' })
+    expect(find('scenarioFetched')).toMatchObject({ id: saved.id, scope: 'user', scenario: { name: 'Round' } })
+    hub!.handle({ type: 'scenarioDelete', id: 'nobody', scope: 'user' })
+    expect(find('scenarioOutcome')).toEqual({ type: 'scenarioOutcome', ok: false, code: 'scenarioNotDeleted' })
+  })
+
   it('tells the page when the CLI is missing', async () => {
     make({ executable: path.join(home, 'no-such-claude') }).handle({ type: 'checkAuth' })
     expect(await waitFor(() => find('auth'))).toMatchObject({ installed: false, loggedIn: false })

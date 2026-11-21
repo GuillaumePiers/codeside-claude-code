@@ -17,6 +17,8 @@ import { type Entry as ConfigEntry, commandFor, parseCatalog, settingsOf } from 
 import { BUILT_IN_INSTRUCTIONS, improvePrompt } from './Improver'
 import { agentTranscript } from './Agents'
 import { DebugTrail, debugReport } from './Feedback'
+import { ScenarioDesk } from './scenarios/ScenarioDesk'
+import { ScenarioStore } from './scenarios/ScenarioStore'
 import { type CarryOnReason, CarryOns, carryOnWords, forAgent, helpersAtWork, isDue, isLimitRefusal, limitAcross, limitWait, rateLimitOf } from './CarryOns'
 import { Accounts } from './accounts/Accounts'
 import { AccountDesk } from './accounts/AccountDesk'
@@ -267,6 +269,7 @@ export class SessionHub {
   private readonly accounts: Accounts
   private readonly accountDesk: AccountDesk
   private readonly accountUsage: AccountUsage
+  private readonly scenarios: ScenarioDesk
   /** What each tab's mods have standing (a status per mod, the panes they hold open) - see Mods.ts. */
   private readonly modStates = new ModStates()
   /** The commands mods registered after their process's first catalogue, for the `/` hint. */
@@ -304,6 +307,7 @@ export class SessionHub {
 
   constructor(private readonly options: HubOptions) {
     this.settings = new Settings(options.store)
+    this.scenarios = new ScenarioDesk(new ScenarioStore(options.cwd, claudeHome(), options.log), options.post)
     const accountsDir = options.accountsDir ?? path.join(os.homedir(), '.codeside')
     this.accounts = new Accounts({ directory: accountsDir, executable: () => this.executable, cwd: options.cwd, log: options.log })
     this.accountUsage = new AccountUsage({
@@ -408,6 +412,7 @@ export class SessionHub {
   handle(message: Message): void {
     const sessionId = str(message.sessionId)
     if (this.accountDesk.handle(message)) return
+    if (this.scenarios.handle(message)) return
     switch (message.type) {
       case 'ready':
         void this.attach()
