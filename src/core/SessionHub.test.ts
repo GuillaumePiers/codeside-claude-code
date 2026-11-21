@@ -348,6 +348,21 @@ describe('SessionHub', () => {
       expect(posted.slice(before).find((m) => m.type === 'processReplaced' || m.type === 'turnStopped')).toBeUndefined()
     })
 
+    it("gives each account its own figures, and a turn asks for its account's", async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ editor: withTerminal(), accountPollMs: 20, accountUsageGapMs: 50 })
+      const id = await addAccount()
+      hub!.handle({ type: 'accountList' })
+      await waitFor(() => (all('usage').some((m) => m.account === id) && all('usage').some((m) => m.account === '') ? true : undefined), 10_000)
+      expect(all('usage').find((m) => m.account === '')).toMatchObject({ session: { percent: 42 } })
+      expect(all('usage').find((m) => m.account === id)).toMatchObject({ session: { percent: 77 }, week: { percent: 12 } })
+
+      posted = []
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      expect(await waitFor(() => find('usage', (m) => m.account === id), 10_000)).toMatchObject({ session: { percent: 77 } })
+      expect(fs.existsSync(path.join(home, 'codeside', 'usage', id))).toBe(true)
+    })
+
     it('says why an account could not be added, and never runs a turn on a drawer that is gone', async () => {
       process.env.FAKE_CLAUDE_HOME = home
       make({ accountPollMs: 20 })

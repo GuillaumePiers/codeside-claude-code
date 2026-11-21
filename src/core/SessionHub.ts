@@ -19,6 +19,8 @@ import { agentTranscript } from './Agents'
 import { DebugTrail, debugReport } from './Feedback'
 import { Accounts } from './accounts/Accounts'
 import { AccountDesk } from './accounts/AccountDesk'
+import { AccountUsage } from './accounts/AccountUsage'
+import { isPending } from './accounts/AccountRegistry'
 import { AddedCommands, ModStates, changedCommands, clearedState, isModQuestion, modKindOf, modQuestionEvent, modSlotOf } from './Mods'
 import { SearchIndex, transcriptsOf } from './search/SearchIndex'
 import { snippetAround, type Hit } from './search/TextIndex'
@@ -99,6 +101,8 @@ export interface HubOptions {
   accountWaitMs?: number
   /** How long a turn stopped for an account change may take to end before its process is taken down. */
   accountMoveDeadlineMs?: number
+  /** The least time between two usage questions about one account (tests shorten it). */
+  accountUsageGapMs?: number
   /**
    * Where this project's open tabs and drafts are kept between restarts (VSCode's workspaceState), so
    * they come back when the project is opened again.
@@ -261,6 +265,7 @@ export class SessionHub {
   private readonly trail = new DebugTrail()
   private readonly accounts: Accounts
   private readonly accountDesk: AccountDesk
+  private readonly accountUsage: AccountUsage
   /** What each tab's mods have standing (a status per mod, the panes they hold open) - see Mods.ts. */
   private readonly modStates = new ModStates()
   /** The commands mods registered after their process's first catalogue, for the `/` hint. */
@@ -289,11 +294,17 @@ export class SessionHub {
 
   constructor(private readonly options: HubOptions) {
     this.settings = new Settings(options.store)
-    this.accounts = new Accounts({
-      directory: options.accountsDir ?? path.join(os.homedir(), '.codeside'),
+    const accountsDir = options.accountsDir ?? path.join(os.homedir(), '.codeside')
+    this.accounts = new Accounts({ directory: accountsDir, executable: () => this.executable, cwd: options.cwd, log: options.log })
+    this.accountUsage = new AccountUsage({
+      accounts: this.accounts,
+      directory: accountsDir,
       executable: () => this.executable,
       cwd: options.cwd,
+      post: options.post,
       log: options.log,
+      gapMs: options.accountUsageGapMs,
+      retryMs: options.accountUsageGapMs,
     })
     this.accountDesk = new AccountDesk({
       accounts: this.accounts,
@@ -303,6 +314,7 @@ export class SessionHub {
       terminal: options.editor ? (name, command, args, env) => options.editor!.runInTerminal(name, command, args, env) : undefined,
       onCurrentChanged: () => this.accountChanged(),
       onRenewed: (id) => this.relaunchOn(id),
+      usage: this.accountUsage,
       log: options.log,
       pollMs: options.accountPollMs,
       waitMs: options.accountWaitMs,
@@ -762,6 +774,7 @@ export class SessionHub {
     this.disposed = true
     clearTimeout(this.searchWarmUp)
     this.accountDesk.dispose()
+    this.accountUsage.dispose()
     for (const move of this.moving.values()) clearTimeout(move.timer)
     this.moving.clear()
     this.aiRuns.stopAll()
@@ -2061,6 +2074,11 @@ export class SessionHub {
 
   /** Asks the running CLI for its usage figures; nothing to ask when no process is up. */
   private async refreshUsage(tab: Tab): Promise<void> {
+    // With more than one account, a conversation's own answer may be another account's cached figures.
+    if (this.accounts.registry.read().accounts.some((account) => !isPending(account))) {
+      this.accountUsage.request(tab.account ?? '')
+      return
+    }
     const answer = await tab.process?.control('get_usage')
     if (!answer) return
     // The panel files subscription windows by account; '' is the CLI's ordinary sign-in.

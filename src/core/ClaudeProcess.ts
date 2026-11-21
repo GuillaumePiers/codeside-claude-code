@@ -233,4 +233,16 @@ export class ClaudeProcess {
   kill(): void {
     this.child.kill()
   }
+
+  /**
+   * Lets a one-off process leave by itself: for stream-json the end of the input is the end of the
+   * conversation, and the CLI exits cleanly, its config written and its children stopped. Killed only if
+   * it is still there after [graceMs] - a git clone it started would otherwise leave half a folder.
+   */
+  finish(graceMs = 5_000): void {
+    this.child.stdin.end()
+    const timer = setTimeout(() => this.child.kill(), graceMs)
+    timer.unref()
+    this.child.once('exit', () => clearTimeout(timer))
+  }
 }

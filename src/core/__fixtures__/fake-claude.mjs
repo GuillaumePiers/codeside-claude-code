@@ -179,6 +179,8 @@ let slowTurn
 let stubborn = false
 let waiting
 const lines = readline.createInterface({ input: process.stdin })
+// The end of the input is the end of the conversation, as for the real CLI.
+lines.on('close', () => process.exit(0))
 lines.on('line', (line) => {
   const message = JSON.parse(line)
   if (message.type === 'control_request') {
@@ -191,7 +193,12 @@ lines.on('line', (line) => {
           subtype: 'success',
           request_id: message.request_id,
           response: {
-            rate_limits: { five_hour: { utilization: 42.7, resets_at: '2026-11-20T00:00:00Z' }, seven_day: null },
+            // Each account's own figures; a drawer with nothing in it has none to give.
+            rate_limits: !credential()
+              ? null
+              : credential().email === 'someone@example.com'
+                ? { five_hour: { utilization: 42.7, resets_at: '2026-11-20T00:00:00Z' }, seven_day: null }
+                : { five_hour: { utilization: 77, resets_at: '2026-11-20T01:00:00Z' }, seven_day: { utilization: 12, resets_at: '2026-11-25T00:00:00Z' } },
             session: { model_usage: { m: { contextWindow: 200000 } } },
           },
         },

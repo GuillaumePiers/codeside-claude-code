@@ -1,6 +1,7 @@
 import { runCli } from '../CliHelp'
 import { type Account, isPending } from './AccountRegistry'
 import { type Accounts, type Health } from './Accounts'
+import type { AccountUsage } from './AccountUsage'
 
 type Message = Record<string, unknown>
 
@@ -9,6 +10,10 @@ const POLL_MS = 3_000
 const WAIT_MS = 10 * 60_000
 /** A draft another window started and never finished is taken off after this. */
 const STALE_DRAFT_MS = 15 * 60_000
+/** Health changes slowly and costs a process per account: asked again after this. */
+const HEALTH_FRESH_MS = 60_000
+/** The screen asks every twenty seconds; figures younger than this are not asked for again. */
+const FIGURES_FRESH_MS = 60_000
 
 export interface AccountDeskOptions {
   accounts: Accounts
@@ -21,6 +26,8 @@ export interface AccountDeskOptions {
   onCurrentChanged: () => void
   /** An account got a new drawer: the processes still reading the old one are raised again. */
   onRenewed?: (id: string) => void
+  /** Each account's subscription windows, asked in its own config directory (see AccountUsage). */
+  usage?: AccountUsage
   log: (line: string) => void
   pollMs?: number
   waitMs?: number
@@ -38,6 +45,7 @@ export class AccountDesk {
   private readonly signingIn = new Map<string, { timer?: NodeJS.Timeout; startedAt: number }>()
   private readonly health = new Map<string, Health>()
   private round?: Promise<void>
+  private healthAt = 0
   private disposed = false
 
   constructor(private readonly options: AccountDeskOptions) {}
@@ -111,6 +119,18 @@ export class AccountDesk {
 
   private async ask(): Promise<void> {
     await this.accounts.capability()
+    if (Date.now() - this.healthAt >= HEALTH_FRESH_MS) {
+      this.healthAt = Date.now()
+      await this.askHealth()
+    }
+    const usage = this.options.usage
+    if (!usage) return
+    for (const id of ['', ...this.accounts.registry.read().accounts.filter((a) => !isPending(a)).map((a) => a.id)]) {
+      if (this.health.get(id) === 'present' && !usage.fresh(id, FIGURES_FRESH_MS)) usage.request(id)
+    }
+  }
+
+  private async askHealth(): Promise<void> {
     const plain = await this.accounts.status('')
     this.health.set('', plain ? (plain.loggedIn ? 'present' : 'absent') : 'unknown')
     if (plain?.loggedIn) {
@@ -203,7 +223,11 @@ export class AccountDesk {
         this.adding = undefined
         if (landing.landed === 'twin') this.outcome('already-here')
         else {
-          if (landing.renewed) this.options.onRenewed?.(landing.account.id)
+          if (landing.renewed) {
+            this.options.onRenewed?.(landing.account.id)
+            this.options.usage?.forget(landing.account.id)
+          }
+          this.healthAt = 0
           this.options.onCurrentChanged()
         }
         this.sendList(true)
@@ -249,6 +273,7 @@ export class AccountDesk {
         }
         this.signingIn.delete(id)
         this.health.set(id, 'present')
+        this.healthAt = 0
         if (id === this.accounts.current()) this.options.onCurrentChanged()
         this.sendList(true)
       })()
@@ -265,6 +290,7 @@ export class AccountDesk {
     if (id === '') return this.sendList(false)
     this.stopSignIn(id)
     this.accounts.forget(id)
+    this.options.usage?.forget(id)
     this.health.delete(id)
     // Tabs still running on it move to the account in use, whether or not it was that one.
     this.options.onCurrentChanged()
