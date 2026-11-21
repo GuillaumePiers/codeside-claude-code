@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeClaude, tempDir, waitFor, writeJsonl } from './__fixtures__/fakeClaude'
 import { runCli } from './CliHelp'
 import { slugFor } from './History'
+import { RunStore } from './scenarios/RunStore'
 import { type HubOptions, type SavedTabs, SessionHub } from './SessionHub'
 import type { SettingsData } from './Settings'
 
@@ -469,6 +470,44 @@ describe('SessionHub', () => {
     expect(find('scenarioFetched')).toMatchObject({ id: saved.id, scope: 'user', scenario: { name: 'Round' } })
     hub!.handle({ type: 'scenarioDelete', id: 'nobody', scope: 'user' })
     expect(find('scenarioOutcome')).toEqual({ type: 'scenarioOutcome', ok: false, code: 'scenarioNotDeleted' })
+  })
+
+  it('lists the runs kept on the disk, opens one, reads a step, and keeps its conversations out of the history', async () => {
+    const folder = path.join(home, 'projects', slugFor(project))
+    const said = (uuid: string, text: string) => ({ type: 'user', uuid, timestamp: '2026-11-20T10:00:00.000Z', message: { role: 'user', content: text } })
+    writeJsonl(path.join(folder, 'card-conv.jsonl'), [said('u1', 'the card worked on the needle')])
+    writeJsonl(path.join(folder, 'mine.jsonl'), [said('u2', 'my own needle')])
+    const runs = new RunStore(path.join(home, 'codeside'), project)
+    const record = {
+      id: 'r1', scenarioId: 's1', scenarioName: 'Round', scope: 'project', startedAt: 1, finishedAt: 2, state: 'done', runFrom: '', inputs: {}, total: 1,
+      headConversationId: 'head-conv', notes: [], question: null, failure: '', error: '', cost: 0, tokens: 0,
+      snapshot: { version: 1, id: 's1', name: 'Round', createdAt: 0, updatedAt: 0, inputs: [], scope: 'project', head: { briefing: '', model: '', effort: '', permissionMode: 'default', onQuestion: 'head', retries: 2 }, stages: [] },
+      steps: [{ key: 'k', cardId: 'c', stageId: 's', pass: 1, title: 'Card', state: 'done', conversationId: 'card-conv', startedAt: 1, finishedAt: 2, slots: {}, prompt: '', said: '', summary: '', nudges: [], verdict: 'done', verdictReason: '', handoff: '', failure: '', error: '', cost: 0, tokens: 0 }],
+    }
+    runs.keep(record as unknown as Parameters<RunStore['keep']>[0])
+    make({ searchDir: path.join(home, 'search') })
+
+    hub!.handle({ type: 'scenarios' })
+    expect((find('scenarios')!.runs as Message[]).map((r) => r.id)).toEqual(['r1'])
+    hub!.handle({ type: 'scenarioOpen', runId: 'r1' })
+    expect(find('scenarioRun')).toMatchObject({ run: { id: 'r1', state: 'done' } })
+    hub!.handle({ type: 'scenarioLog', runId: 'r1', key: 'k', conversationId: 'card-conv' })
+    const log = find('scenarioLog')!
+    expect([log.found, (log.events as Message[]).length]).toEqual([true, 1])
+    hub!.handle({ type: 'scenarioRunStar', runId: 'r1', starred: true })
+    expect((all('scenarios').at(-1)!.runs as Message[])[0]?.starred).toBe(true)
+
+    hub!.handle({ type: 'history' })
+    const history = await waitFor(() => find('history'))
+    expect((history.conversations as Message[]).map((h) => h.id)).toEqual(['mine'])
+    hub!.handle({ type: 'search', id: 'q', sessionId: 't1', scope: 'project', query: 'needle' })
+    const found = await waitFor(() => find('searchResults'))
+    expect((found.hits as Message[]).map((h) => h.conversationId)).toEqual(['mine'])
+
+    hub!.handle({ type: 'scenarioRunDelete', runId: 'r1' })
+    expect(all('scenarios').at(-1)!.runs).toEqual([])
+    hub!.handle({ type: 'scenarioOpen', runId: 'r1' })
+    expect(find('scenarioOutcome')).toEqual({ type: 'scenarioOutcome', ok: false, code: 'runGone' })
   })
 
   it('tells the page when the CLI is missing', async () => {

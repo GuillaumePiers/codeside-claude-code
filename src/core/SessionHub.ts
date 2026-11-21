@@ -19,6 +19,8 @@ import { agentTranscript } from './Agents'
 import { DebugTrail, debugReport } from './Feedback'
 import { ScenarioDesk } from './scenarios/ScenarioDesk'
 import { ScenarioStore } from './scenarios/ScenarioStore'
+import { RunStore } from './scenarios/RunStore'
+import { ScenarioConversations } from './scenarios/ScenarioConversations'
 import { type CarryOnReason, CarryOns, carryOnWords, forAgent, helpersAtWork, isDue, isLimitRefusal, limitAcross, limitWait, rateLimitOf } from './CarryOns'
 import { Accounts } from './accounts/Accounts'
 import { AccountDesk } from './accounts/AccountDesk'
@@ -270,6 +272,8 @@ export class SessionHub {
   private readonly accountDesk: AccountDesk
   private readonly accountUsage: AccountUsage
   private readonly scenarios: ScenarioDesk
+  /** A scenario run's conversations: left out of the history and the search. */
+  private readonly scenarioConversations: ScenarioConversations
   /** What each tab's mods have standing (a status per mod, the panes they hold open) - see Mods.ts. */
   private readonly modStates = new ModStates()
   /** The commands mods registered after their process's first catalogue, for the `/` hint. */
@@ -307,8 +311,10 @@ export class SessionHub {
 
   constructor(private readonly options: HubOptions) {
     this.settings = new Settings(options.store)
-    this.scenarios = new ScenarioDesk(new ScenarioStore(options.cwd, claudeHome(), options.log), options.post)
     const accountsDir = options.accountsDir ?? path.join(os.homedir(), '.codeside')
+    const runs = new RunStore(accountsDir, options.cwd, options.log)
+    this.scenarioConversations = new ScenarioConversations(accountsDir, options.cwd, () => runs.conversations())
+    this.scenarios = new ScenarioDesk(new ScenarioStore(options.cwd, claudeHome(), options.log), runs, options.cwd, options.post)
     this.accounts = new Accounts({ directory: accountsDir, executable: () => this.executable, cwd: options.cwd, log: options.log })
     this.accountUsage = new AccountUsage({
       accounts: this.accounts,
@@ -855,7 +861,10 @@ export class SessionHub {
   private searchIndex(): SearchIndex {
     this.searchIndexOf ??= new SearchIndex(
       this.options.searchDir ? path.join(this.options.searchDir, slugFor(this.options.cwd)) : undefined,
-      () => transcriptsOf(this.options.cwd),
+      () => {
+        const hidden = this.scenarioConversations.all()
+        return transcriptsOf(this.options.cwd).filter((file) => !hidden.has(path.basename(file, '.jsonl')))
+      },
       this.options.log,
     )
     return this.searchIndexOf
@@ -2379,7 +2388,7 @@ export class SessionHub {
 
   private history(): ReturnType<typeof listConversations> {
     try {
-      return listConversations(this.options.cwd)
+      return listConversations(this.options.cwd, undefined, this.scenarioConversations.all())
     } catch (error) {
       this.options.log(`history could not be read: ${String(error)}`)
       return []

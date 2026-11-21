@@ -1,3 +1,5 @@
+import { readPage, transcriptFile } from '../History'
+import type { RunStore } from './RunStore'
 import { ScenarioStore, normalizeScope } from './ScenarioStore'
 
 type Message = Record<string, unknown>
@@ -5,12 +7,16 @@ type Message = Record<string, unknown>
 const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 
 /**
- * The page's scenario messages. Ported from ScenarioDesk.kt - for now the shelves alone (lot S1a): listing,
- * saving, deleting, duplicating, dragging a row and fetching one whole. Running comes with the engine.
+ * The page's scenario messages. Ported from ScenarioDesk.kt: the shelves, and the runs kept on the disk
+ * (opening one, its star, deleting it, reading a step's log). Running comes with the engine.
  */
 export class ScenarioDesk {
+  private repaired = false
+
   constructor(
     private readonly store: ScenarioStore,
+    private readonly runs: RunStore,
+    private readonly cwd: string,
     private readonly post: (message: unknown) => void,
   ) {}
 
@@ -48,6 +54,23 @@ export class ScenarioDesk {
         this.sendList()
         return true
       }
+      case 'scenarioOpen': {
+        const run = this.runs.read(str(message.runId))
+        if (run) this.post({ type: 'scenarioRun', run })
+        else this.outcome('runGone')
+        return true
+      }
+      case 'scenarioRunDelete':
+        this.runs.delete(str(message.runId))
+        this.sendList()
+        return true
+      case 'scenarioRunStar':
+        if (!this.runs.star(str(message.runId), message.starred === true)) this.outcome('runGone')
+        this.sendList()
+        return true
+      case 'scenarioLog':
+        this.sendLog(str(message.runId), str(message.key), str(message.conversationId), typeof message.before === 'string' ? message.before : undefined)
+        return true
       case 'scenarioFetch': {
         const scope = normalizeScope(message.scope)
         const scenario = this.store.find(str(message.id), scope)
@@ -59,15 +82,44 @@ export class ScenarioDesk {
     }
   }
 
-  /** Both shelves; the runs and the hours come with the engine and the schedule. */
+  /** Both shelves and the runs kept on the disk; the hours come with the schedule. */
   sendList(): void {
+    // A run left "going" by a window that went away is closed once, at the first look.
+    if (!this.repaired) {
+      this.repaired = true
+      this.runs.repairAbandoned(new Set())
+    }
     this.post({
       type: 'scenarios',
       scenarios: this.store.all(),
-      runs: [],
+      runs: this.runs.summaries(),
       schedules: [],
       // Whether there is a repository to put a shared scenario in at all.
       canShare: this.store.projectDirectory() !== undefined,
+    })
+  }
+
+  /**
+   * What one step said, read off its own conversation - the end first, older pages as the screen asks, as a
+   * conversation opened from the history reads. Nothing of it is copied into the run.
+   */
+  private sendLog(runId: string, key: string, conversationId: string, before?: string): void {
+    const file = conversationId ? transcriptFile(this.cwd, conversationId) : undefined
+    let page: ReturnType<typeof readPage> | undefined
+    try {
+      page = file ? readPage(file, before) : undefined
+    } catch {
+      page = undefined
+    }
+    const events = page?.events ?? []
+    this.post({
+      type: 'scenarioLog',
+      runId,
+      key,
+      found: events.length > 0,
+      events,
+      ...(page?.cursor ? { cursor: page.cursor } : {}),
+      ...(before ? { before } : {}),
     })
   }
 
