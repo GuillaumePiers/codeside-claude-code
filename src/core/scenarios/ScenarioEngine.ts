@@ -22,7 +22,7 @@ import { TurnEndings, addLive, livePiece, questionAnswers, questionOptions, ques
 type Event = Record<string, unknown>
 
 /** What the engine is waiting for; exactly one at a time. */
-type Phase = 'opening' | 'slots' | 'card' | 'question' | 'verdict' | 'again' | 'blocked' | 'over'
+type Phase = 'opening' | 'slots' | 'card' | 'question' | 'verdict' | 'again' | 'blocked' | 'paused' | 'over'
 
 const HEAD_PHASES: Phase[] = ['opening', 'slots', 'question', 'verdict', 'again']
 
@@ -33,6 +33,21 @@ const SAID_CHARS = 1200
 const SUMMARY_CHARS = 4000
 const NOTE_CHARS = 1200
 const DETAIL_CHARS = 2000
+
+const CARRY_ON = 'Carry on from where you stopped.'
+const CARD_CARRY_ON = `${CARRY_ON} Helpers you had started in the background did not survive the stop: start again any you still need.`
+
+/** Where a finished run is picked up: the first card begun after the last one done, or the next one. */
+export const carryOnPoint = (run: StoredRun): { at: number; begun: boolean } | undefined => {
+  if (!['failed', 'stopped'].includes(run.state) || !run.headConversationId) return undefined
+  let lastDone = -1
+  run.steps.forEach((step, index) => {
+    if (step.state === 'done') lastDone = index
+  })
+  const cut = run.steps.findIndex((step, index) => index > lastDone && stepBegun(step.state))
+  if (cut >= 0) return { at: cut, begun: true }
+  return lastDone + 1 < run.steps.length ? { at: lastDone + 1, begun: false } : undefined
+}
 
 const shorten = (text: string, limit: number): string => (text.length <= limit ? text : `${text.slice(0, limit)}...`)
 
@@ -75,7 +90,7 @@ class Session {
 
   constructor(
     launch: EngineLaunch,
-    settings: { model: string; effort: string; mode: string; briefing: string },
+    settings: { model: string; effort: string; mode: string; briefing: string; resume?: string },
     handlers: {
       onEvent: (event: Event) => void
       onPermission: (request: ToolPermission) => void
@@ -91,6 +106,7 @@ class Session {
       model: settings.model || undefined,
       effort: settings.effort || undefined,
       mode: settings.mode || 'default',
+      resume: settings.resume || undefined,
       settingSources: launch.settingSources,
       allowBypass: launch.allowBypass,
       env: launch.env,
@@ -170,6 +186,12 @@ export class ScenarioEngine {
   private cardTurnEnded = false
   private cardStartedAt = 0
   private clock?: NodeJS.Timeout
+  /** What a paused run goes back to, and what the head was asked and has not answered - put again on resume. */
+  private resumeTo: Phase = 'opening'
+  private pendingHead = ''
+  /** An interrupt of ours is in flight: the turn it ends is not an answer. */
+  private headInterrupted = false
+  private cardInterrupted = false
 
   constructor(private readonly options: EngineOptions) {
     this.current = options.run
@@ -213,13 +235,97 @@ export class ScenarioEngine {
     this.current = { ...this.current, steps, total: steps.length, state: 'running' }
     this.head = this.openHead()
     this.setPhase('opening')
-    this.clock = setInterval(() => this.tick(), this.options.tickMs ?? TICK_MS)
-    this.clock.unref()
+    this.watchTheClock()
     this.askHead(opening(this.scenario, this.options.launch.cwd, this.current.inputs, steps.length))
     this.changed()
   }
 
-  private openHead(): Session {
+  private watchTheClock(): void {
+    this.clock = setInterval(() => this.tick(), this.options.tickMs ?? TICK_MS)
+    this.clock.unref()
+  }
+
+  /**
+   * A run that was stopped or fell over, picked up where it stood rather than started again: the head and
+   * the card it was on come up over their own conversations (`--resume`), and the card is told to carry on.
+   */
+  carryOn(): void {
+    const point = carryOnPoint(this.current)
+    if (!point) return
+    const now = this.now()
+    const gap = this.current.finishedAt > 0 ? Math.max(0, now - this.current.finishedAt) : 0
+    const cut = this.current.steps[point.at]
+    // The time it stood finished is not time its stage worked.
+    const pastTheGap = (step: ScenarioRunStep): ScenarioRunStep =>
+      !cut || step.stageId !== cut.stageId || step.startedAt === 0
+        ? step
+        : { ...step, startedAt: step.startedAt + gap, finishedAt: step.finishedAt > 0 ? step.finishedAt + gap : 0 }
+    this.current = {
+      ...this.current,
+      state: 'running',
+      finishedAt: 0,
+      failure: '',
+      error: '',
+      question: null,
+      limit: undefined,
+      answering: false,
+      idle: (this.current.idle ?? 0) + gap,
+      steps: this.current.steps.map((step, index) => {
+        if (index < point.at) return pastTheGap(step)
+        if (index === point.at && point.begun) {
+          return { ...pastTheGap(step), state: 'waiting', finishedAt: 0, failure: '', error: '', said: '', verdict: '', verdictReason: '' }
+        }
+        return {
+          ...step,
+          state: 'waiting',
+          conversationId: '',
+          startedAt: 0,
+          finishedAt: 0,
+          slots: {},
+          prompt: '',
+          said: '',
+          summary: '',
+          nudges: [],
+          verdict: '',
+          verdictReason: '',
+          handoff: '',
+          failure: '',
+          error: '',
+          cost: 0,
+          tokens: 0,
+        }
+      }),
+    }
+    this.headCost = Math.max(0, this.current.cost - this.current.steps.reduce((sum, step) => sum + step.cost, 0))
+    this.cardCost = 0
+    this.head = this.openHead(this.current.headConversationId)
+    this.watchTheClock()
+    this.at = point.at
+    const here = this.where()
+    if (point.begun && here && here.step.conversationId) {
+      const { step, card } = here
+      const words = cut?.verdictReason ? `${CARD_CARRY_ON} The main thread judged it not done yet: ${cut.verdictReason}` : CARD_CARRY_ON
+      this.nudges = 0
+      this.cardCost = step.cost
+      this.freshCardTurn()
+      this.editStep(step.key, (s) => ({ ...s, state: 'running' }))
+      this.card = this.openCard(step, card, step.conversationId)
+      this.setPhase('card')
+      this.cardStartedAt = now
+      this.card.send(words)
+    } else if (point.begun) {
+      this.beginStep()
+    } else if (this.at === 0) {
+      this.setPhase('opening')
+      this.askHead(opening(this.scenario, this.options.launch.cwd, this.current.inputs, this.current.steps.length))
+    } else {
+      this.at -= 1
+      this.nextStep()
+    }
+    this.changed()
+  }
+
+  private openHead(resume = ''): Session {
     const session: Session = new Session(
       this.options.launch,
       {
@@ -228,6 +334,7 @@ export class ScenarioEngine {
         // The head asks before anything; its fence answers (see onHeadPermission).
         mode: 'default',
         briefing: HEAD_BRIEFING,
+        resume,
       },
       {
         onEvent: (event) => this.head === session && this.onHeadEvent(event),
@@ -245,7 +352,7 @@ export class ScenarioEngine {
     return session
   }
 
-  private openCard(step: ScenarioRunStep, definition: ScenarioCard): Session {
+  private openCard(step: ScenarioRunStep, definition: ScenarioCard, resume = ''): Session {
     const session: Session = new Session(
       this.options.launch,
       {
@@ -253,6 +360,7 @@ export class ScenarioEngine {
         effort: definition.effort || this.scenario.head.effort || this.options.launch.defaultEffort,
         mode: definition.permissionMode || this.scenario.head.permissionMode,
         briefing: CARD_BRIEFING,
+        resume,
       },
       {
         onEvent: (event) => this.card === session && this.onCardEvent(step.key, event),
@@ -280,6 +388,12 @@ export class ScenarioEngine {
       if (spent.total !== undefined) this.headCost = spent.total
       this.current = { ...this.current, cost: this.current.cost + cost, tokens: this.current.tokens + spent.tokens }
     }
+    if (event.type === 'result' && this.headInterrupted) {
+      // The end of the turn our pause cut short: the question is put again on resume.
+      this.headInterrupted = false
+      this.headTurn.clear()
+      return
+    }
     if (event.type === 'result') {
       if (event.is_error === true && this.phase !== 'over') {
         const failure = this.current.headConversationId ? 'refused' : 'noHead'
@@ -303,6 +417,11 @@ export class ScenarioEngine {
       this.editStep(key, (s) => ({ ...s, said: addLive(s.said, piece, SAID_CHARS) }))
       this.changed()
     }
+    if (event.type === 'result' && this.cardInterrupted) {
+      this.cardInterrupted = false
+      this.cardTurn.clear()
+      return
+    }
     if (event.type === 'result') this.closeCardTurn()
   }
 
@@ -316,6 +435,7 @@ export class ScenarioEngine {
   private askAgain(text: string): void {
     const session = this.head
     if (!session) return
+    this.pendingHead = text
     this.headAskedAt = this.now()
     this.headTurn.clear()
     session.send(text)
@@ -334,6 +454,7 @@ export class ScenarioEngine {
       return
     }
     this.headAskedAt = 0
+    this.pendingHead = ''
     switch (this.phase) {
       case 'opening':
         this.beginStep()
@@ -530,6 +651,8 @@ export class ScenarioEngine {
     if (!step) return
     this.questions.push(request)
     this.editStep(step.key, (s) => ({ ...s, state: 'asking' }))
+    // Paused: the question waits, and is put when the run resumes.
+    if (this.phase === 'paused') return
     if (this.questions.length > 1) return this.changed()
     this.putQuestion(step, request)
   }
@@ -604,8 +727,20 @@ export class ScenarioEngine {
     this.writeAnswer(request, answerFlag(body, 'allow') ?? false, answerText(body, 'answer'))
   }
 
-  /** The person's answer to a question the run stood on (`scenarioAnswer`). */
+  /** The person's answer to a question the run stood on (`scenarioAnswer`) - also while it is paused there. */
   answer(allowed: boolean, text: string): void {
+    if (this.phase === 'paused' && this.resumeTo === 'blocked') {
+      const request = this.questions.shift()
+      if (!request) return
+      this.current = { ...this.current, question: null }
+      this.writeAnswer(request, allowed, text)
+      const next = this.questions[0]
+      const step = this.current.steps[this.at]
+      if (next && step) this.standOn(step, next)
+      else this.resumeTo = 'card'
+      this.changed()
+      return
+    }
     if (this.phase !== 'blocked') return
     const request = this.questions.shift()
     if (!request) return
@@ -621,6 +756,63 @@ export class ScenarioEngine {
   }
 
   // --- Ending ------------------------------------------------------------------------------------------------
+
+  // --- Pausing ----------------------------------------------------------------------------------------------
+
+  /**
+   * A full stop in which nothing dies: the turn under way is cut short as Escape does it, the processes stay
+   * up and remember everything, and the run's clock stops.
+   */
+  pause(): void {
+    if (this.phase === 'over' || this.phase === 'paused') return
+    if (HEAD_PHASES.includes(this.phase) && this.headAskedAt > 0) {
+      this.headInterrupted = true
+      this.head?.process.interrupt()
+    }
+    if (this.phase === 'card') {
+      this.cardInterrupted = true
+      this.card?.process.interrupt()
+    }
+    this.resumeTo = this.phase
+    this.setPhase('paused')
+    this.current = {
+      ...this.current,
+      state: 'paused',
+      steps: this.current.steps.map((step) => (stepOver(step.state) || step.state === 'waiting' ? step : { ...step, state: 'paused' })),
+    }
+    this.changed()
+  }
+
+  /** Back to what it was doing: the head is asked again what it was asked, a card is told to carry on. */
+  resume(): void {
+    if (this.phase !== 'paused') return
+    // A turn cut short that never said so is not waited for any more.
+    this.headInterrupted = false
+    this.cardInterrupted = false
+    const step = this.current.steps[this.at]
+    const waiting = this.resumeTo === 'card' ? this.questions[0] : undefined
+    if (waiting && step) {
+      this.current = { ...this.current, state: 'running' }
+      this.editStep(step.key, (s) => ({ ...s, state: 'asking' }))
+      this.putQuestion(step, waiting)
+      return this.changed()
+    }
+    const back = this.resumeTo
+    this.setPhase(back)
+    this.current = { ...this.current, state: back === 'blocked' ? 'blocked' : 'running' }
+    if (back === 'card' && step) {
+      this.editStep(step.key, (s) => ({ ...s, state: 'running' }))
+      this.cardStartedAt = this.now()
+      this.freshCardTurn()
+      this.card?.send(CARD_CARRY_ON)
+    } else if (back === 'blocked' && step) {
+      this.editStep(step.key, (s) => ({ ...s, state: 'asking' }))
+    } else if (HEAD_PHASES.includes(back)) {
+      if (step && back !== 'opening') this.editStep(step.key, (s) => ({ ...s, state: 'judging' }))
+      this.askAgain(this.pendingHead || CARRY_ON)
+    }
+    this.changed()
+  }
 
   /** Stopped by the person: what is going is taken down, and the run says so. */
   stop(): void {
@@ -699,7 +891,7 @@ export class ScenarioEngine {
   /** The phase, and with it the run's resting clock: a run standing on a person's answer is not working. */
   private setPhase(phase: Phase): void {
     this.phase = phase
-    const resting = phase === 'blocked'
+    const resting = phase === 'blocked' || phase === 'paused'
     const now = this.now()
     const since = this.current.restingSince ?? 0
     if (resting) {

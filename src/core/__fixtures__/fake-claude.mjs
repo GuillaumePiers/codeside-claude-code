@@ -195,8 +195,11 @@ const ask = (request, then) => {
 const scenarioTurn = (text) => {
   if (role === 'head') {
     if (text.includes('Say you have read this')) {
-      headMode = ['SILENT-HEAD', 'NO-OBJECT', 'TRY-WRITE'].find((mark) => text.includes(mark)) ?? ''
+      const first = headMode === ''
+      headMode = ['SILENT-HEAD', 'NO-OBJECT', 'TRY-WRITE', 'SLOW-HEAD'].find((mark) => text.includes(mark)) ?? 'plain'
       if (headMode === 'SILENT-HEAD') return
+      // Answers the opening only when it is put a second time - after a pause, say.
+      if (headMode === 'SLOW-HEAD' && first) return
       if (headMode === 'NO-OBJECT') return reply('I read it, and say so without an object.')
       if (headMode === 'TRY-WRITE') {
         return ask({ tool_name: 'Write', tool_use_id: 'w1', input: { file_path: 'x.txt', content: 'x' } }, (first) =>

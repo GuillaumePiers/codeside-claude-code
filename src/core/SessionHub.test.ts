@@ -541,6 +541,36 @@ describe('SessionHub', () => {
     expect(((await waitFor(() => find('history'))).conversations as Message[]).map((h) => h.id)).toEqual(['mine'])
   })
 
+  it('pauses, resumes and picks up a scenario run', async () => {
+    make()
+    const save = (name: string, prompts: string[]) => {
+      hub!.handle({
+        type: 'scenarioSave',
+        scope: 'project',
+        scenario: { name, inputs: [], stages: [{ id: 'a', title: 'A', repeat: 1, untilDone: false, cards: prompts.map((prompt, i) => ({ id: `c${i}`, title: `Card ${i}`, prompt, slots: [], dod: '', after: '', model: '', effort: '', permissionMode: '' })) }] },
+      })
+      return str((all('scenarioSaved').at(-1)!.scenario as Message).id)
+    }
+    const runOf = (runId: string, state: string) => find('scenarioRun', (m) => (m.run as Message).id === runId && (m.run as Message).state === state)
+
+    hub!.handle({ type: 'scenarioRun', id: save('Hang', ['HANG here']), scope: 'project', inputs: {} })
+    const hanging = str((await waitFor(() => find('scenarioStarted'))).runId)
+    await waitFor(() => find('scenarioRun', (m) => ((m.run as { steps: { state: string }[] }).steps[0]?.state ?? '') === 'running'), 10_000)
+    hub!.handle({ type: 'scenarioPause', runId: hanging })
+    await waitFor(() => runOf(hanging, 'paused'), 5_000)
+    hub!.handle({ type: 'scenarioResume', runId: hanging })
+    await waitFor(() => runOf(hanging, 'done'), 15_000)
+
+    posted = []
+    hub!.handle({ type: 'scenarioRun', id: save('Fails', ['look', 'CANNOT do it']), scope: 'project', inputs: {} })
+    const failing = str((await waitFor(() => find('scenarioStarted'))).runId)
+    await waitFor(() => runOf(failing, 'failed'), 15_000)
+    hub!.handle({ type: 'scenarioContinue', runId: failing })
+    await waitFor(() => runOf(failing, 'done'), 15_000)
+    hub!.handle({ type: 'scenarioContinue', runId: failing })
+    expect(await waitFor(() => find('scenarioOutcome'))).toEqual({ type: 'scenarioOutcome', ok: false, code: 'runNotResumable' })
+  })
+
   it('tells the page when the CLI is missing', async () => {
     make({ executable: path.join(home, 'no-such-claude') }).handle({ type: 'checkAuth' })
     expect(await waitFor(() => find('auth'))).toMatchObject({ installed: false, loggedIn: false })

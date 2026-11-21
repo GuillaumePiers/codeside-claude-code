@@ -19,7 +19,6 @@ whose copyright and license notices are kept unchanged. The interface in
 - `webview/src/components/Splash.tsx`: Codeside name and mark instead of the original logo.
 - `webview/src/components/SideMenu.tsx`: the original author's advertisement card removed; the rows of
   screens not ported yet (remote access, voice input, usage statistics) hidden.
-- `webview/src/App.tsx`: the scenarios' button is hidden until the extension can run scenarios.
 - `webview/src/components/thanksLinks.ts`, `Thanks.tsx`, `Feedback.tsx` and their tests: the original
   author's GitHub, review and tip pages removed; the feedback screen leads to Codeside's GitLab issues.
 - `webview/src/i18n/*.ts`, `webview/src/stats/poster.ts`: product name and share text; feedback and

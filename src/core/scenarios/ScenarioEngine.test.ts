@@ -4,7 +4,7 @@ import type { Scenario, ScenarioCard, ScenarioStage } from '../../../webview/src
 import { fakeClaude, tempDir, waitFor } from '../__fixtures__/fakeClaude'
 import { judgeCommand } from './HeadFence'
 import { readReply } from './HeadTalk'
-import { ScenarioEngine } from './ScenarioEngine'
+import { ScenarioEngine, carryOnPoint } from './ScenarioEngine'
 import type { StoredRun } from './ScenarioRun'
 
 const card = (id: string, prompt: string, over: Partial<ScenarioCard> = {}): ScenarioCard => ({
@@ -154,6 +154,74 @@ describe('ScenarioEngine', () => {
     const run = await end()
     expect(run).toMatchObject({ state: 'stopped', failure: 'stopped' })
     expect(run.steps[0]).toMatchObject({ state: 'failed', failure: 'stopped' })
+  })
+
+  it('pauses a card at work and carries it on at resume, the paused time not counted as work', async () => {
+    const going = start(scenario([stage('a', [card('c1', 'HANG here')])]))
+    await waitFor(() => (going.run.steps[0]?.state === 'running' ? true : undefined), 10_000)
+    going.pause()
+    expect(going.run.state).toBe('paused')
+    expect(going.run.steps[0]?.state).toBe('paused')
+    expect(going.run.restingSince).toBeGreaterThan(0)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    going.resume()
+    const run = await end()
+    expect(run.state).toBe('done')
+    expect(run.steps[0]?.summary).toMatch(/^did: Carry on from where you stopped\./)
+    expect(run.rested).toBeGreaterThan(0)
+  })
+
+  it('puts the question to the head again when it was paused waiting on its answer', async () => {
+    const going = start(scenario([stage('a', [card('c1', 'look')])], { briefing: 'SLOW-HEAD' }))
+    await waitFor(() => (going.run.headConversationId ? true : undefined), 10_000)
+    going.pause()
+    going.resume()
+    expect((await end()).state).toBe('done')
+  })
+
+  it('takes an answer to the question it stands on while paused, and goes back to work at resume', async () => {
+    const going = start(scenario([stage('a', [card('c1', 'ASK-ME something')])], { onQuestion: 'stop' }))
+    await waitFor(() => (going.run.state === 'blocked' ? true : undefined), 10_000)
+    going.pause()
+    going.answer(true, 'Blue')
+    expect(going.run.question).toBeNull()
+    going.resume()
+    const run = await end()
+    expect(run.steps[0]?.summary).toBe('answered: {"Which colour?":"Blue"}')
+  })
+
+  it('picks up a run that fell over on the card it stood on, over its conversation, with the reason it failed', async () => {
+    start(scenario([stage('a', [card('c1', 'look'), card('c2', 'CANNOT do it'), card('c3', 'then this')])]))
+    const failed = await end()
+    expect(failed.state).toBe('failed')
+    expect(carryOnPoint(failed)).toEqual({ at: 1, begun: true })
+    const first = failed.steps[1].conversationId
+
+    finished = undefined
+    engine = new ScenarioEngine({
+      launch: { executable: fakeClaude(), cwd, env: {}, appendPrompt: true, defaultModel: '', defaultEffort: '' },
+      run: failed,
+      onChange: () => {},
+      onFinished: (run) => {
+        finished = run
+      },
+      noteConversation: (id) => noted.push(id),
+    })
+    engine.carryOn()
+    expect(engine.run.state).toBe('running')
+    const run = await end()
+    expect(run.state).toBe('done')
+    expect(run.steps.map((s) => s.state)).toEqual(['done', 'done', 'done'])
+    expect(run.steps[1]?.summary).toContain('The main thread judged it not done yet: it could not')
+    expect(first).toBeTruthy()
+  })
+
+  it('cannot pick up a run that finished, or whose head never came up', () => {
+    const base = { state: 'failed', headConversationId: 'h', steps: [{ state: 'done' }, { state: 'skipped' }] } as unknown as StoredRun
+    expect(carryOnPoint(base)).toEqual({ at: 1, begun: false })
+    expect(carryOnPoint({ ...base, state: 'done' })).toBeUndefined()
+    expect(carryOnPoint({ ...base, headConversationId: '' })).toBeUndefined()
+    expect(carryOnPoint({ ...base, steps: [{ state: 'done' }] } as unknown as StoredRun)).toBeUndefined()
   })
 
   it('says plainly that a stage run once per item of a list is not supported yet', async () => {

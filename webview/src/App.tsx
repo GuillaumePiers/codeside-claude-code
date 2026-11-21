@@ -376,9 +376,6 @@ const STATISTICS_READING_MS = 2_000
  */
 const ACCOUNTS_REFRESH_MS = 20_000
 
-/** Codeside: the scenarios' button stays hidden until the extension can run them. */
-const SCENARIOS_RUN = false
-
 /** How often at most a hand on the keyboard is reported - the ledger counts by the minute anyway. */
 const ACTIVITY_REPORT_MS = 30_000
 
@@ -7036,7 +7033,7 @@ export const App = () => {
             onOpenThanks={openThanks}
             onOpenFeedback={openFeedback}
             onOpenSearch={openSearch}
-            onOpenScenarios={SCENARIOS_RUN ? openScenarios : undefined}
+            onOpenScenarios={openScenarios}
             railContainer={railNode}
             fileDragOver={fileDragOver}
             onTokensChange={changeDraft}

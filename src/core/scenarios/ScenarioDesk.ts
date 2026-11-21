@@ -3,8 +3,8 @@ import { cardRuns, missingInputs, runnable } from '../../../webview/src/scenario
 import { readPage, transcriptFile } from '../History'
 import type { RunStore } from './RunStore'
 import type { ScenarioConversations } from './ScenarioConversations'
-import { type EngineLaunch, ScenarioEngine } from './ScenarioEngine'
-import { type StoredRun, summarise } from './ScenarioRun'
+import { type EngineLaunch, ScenarioEngine, carryOnPoint } from './ScenarioEngine'
+import { type StoredRun, finished, summarise } from './ScenarioRun'
 import { ScenarioStore, newId, normalizeScope } from './ScenarioStore'
 
 type Message = Record<string, unknown>
@@ -109,6 +109,15 @@ export class ScenarioDesk {
         return true
       case 'scenarioStop':
         this.live.get(str(message.runId))?.engine.stop()
+        return true
+      case 'scenarioPause':
+        this.live.get(str(message.runId))?.engine.pause()
+        return true
+      case 'scenarioResume':
+        this.live.get(str(message.runId))?.engine.resume()
+        return true
+      case 'scenarioContinue':
+        void this.carryOn(str(message.runId))
         return true
       case 'scenarioOpen': {
         const going = this.live.get(str(message.runId))?.engine.run
@@ -222,21 +231,7 @@ export class ScenarioDesk {
       cost: 0,
       tokens: 0,
     }
-    const holder: Live = {
-      engine: new ScenarioEngine({
-        launch: answer.launch,
-        run: record,
-        onChange: () => {
-          holder.dirty = true
-        },
-        onFinished: (finished) => this.ended(finished),
-        noteConversation: (conversation) => this.options.conversations.note(conversation),
-        log: this.options.log,
-      }),
-      dirty: false,
-      lastWrite: Date.now(),
-    }
-    this.live.set(record.id, holder)
+    const holder = this.hold(record, answer.launch)
     this.runs.keep(record)
     this.post({ type: 'scenarioStarted', runId: record.id })
     this.sendLive()
@@ -250,6 +245,52 @@ export class ScenarioDesk {
       this.runs.keep({ ...record, state: 'failed', failure: 'crashed', finishedAt: Date.now() })
       this.sendLive()
     }
+    this.sendList()
+  }
+
+  /** A run's engine, watched by the heartbeat while it goes. */
+  private hold(record: StoredRun, launch: EngineLaunch): Live {
+    const holder: Live = {
+      engine: new ScenarioEngine({
+        launch,
+        run: record,
+        onChange: () => {
+          holder.dirty = true
+        },
+        onFinished: (done) => this.ended(done),
+        noteConversation: (conversation) => this.options.conversations.note(conversation),
+        log: this.options.log,
+      }),
+      dirty: false,
+      lastWrite: Date.now(),
+    }
+    this.live.set(record.id, holder)
+    return holder
+  }
+
+  /** A run that was stopped or fell over, picked up where it stood (`scenarioContinue`). */
+  private async carryOn(runId: string): Promise<void> {
+    if (this.live.has(runId)) return this.outcome('runBusy')
+    const record = this.runs.read(runId)
+    if (!record) return this.outcome('runGone')
+    if (!finished(record.state)) return this.outcome('runBusy')
+    if (!carryOnPoint(record)) return this.outcome('runNotResumable')
+    const answer = await this.options.launch()
+    if ('refused' in answer) return this.outcome(answer.refused)
+    if (this.live.has(runId)) return this.outcome('runBusy')
+    const holder = this.hold(record, answer.launch)
+    this.sendLive()
+    this.startBeating()
+    try {
+      holder.engine.carryOn()
+    } catch (error) {
+      this.options.log(`scenarios: a run would not carry on: ${String(error)}`)
+      holder.engine.abandon()
+      this.live.delete(runId)
+      this.runs.keep({ ...record, state: 'failed', failure: 'crashed', finishedAt: Date.now() })
+      this.sendLive()
+    }
+    if (this.live.has(runId)) this.runs.keep(holder.engine.run)
     this.sendList()
   }
 
