@@ -317,11 +317,19 @@ export class SessionHub {
     this.scenarios = new ScenarioDesk(new ScenarioStore(options.cwd, claudeHome(), options.log), runs, options.cwd, options.post, {
       conversations: this.scenarioConversations,
       log: options.log,
+      environment: (account) => this.accounts.variables(account),
+      labelOf: (account) => {
+        if (!account) return this.accounts.registry.read().defaultEmail || 'the Claude Code sign-in'
+        const found = this.accounts.registry.account(account)
+        return found?.alias || found?.email || account
+      },
       launch: async () => {
         // On the account in use, never another one instead.
-        const env = this.accounts.variables(this.accounts.current())
+        const account = this.accounts.current()
+        const env = this.accounts.variables(account)
         if (!env) return { refused: 'unknown' }
         return {
+          account,
           launch: {
             executable: this.executable,
             cwd: options.cwd,
@@ -2194,6 +2202,7 @@ export class SessionHub {
     void this.sendAuth()
     const target = this.accounts.current()
     for (const tab of this.tabs.values()) if (tab.process && tab.account !== target) this.moveTab(tab)
+    this.scenarios.followAccount(target)
   }
 
   /**

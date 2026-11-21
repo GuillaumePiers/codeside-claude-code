@@ -167,3 +167,66 @@ export const newest = (text: string, limit: number): string => {
 
 export const addLive = (said: string, piece: string, limit: number): string =>
   piece === BREAK ? (said.trim() ? said.trimEnd() + BREAK : said) : newest(said + piece, limit)
+
+// --- A card's helpers in the background ---------------------------------------------------------------------
+
+const REPORTING = new Set(['', 'local_agent', 'local_workflow', 'mcp_task'])
+/** A command a helper started is waited for, but not longer than this. */
+export const HELPERS_COMMAND_MS = 30 * 60_000
+
+/**
+ * What a card started in the background and has not heard back from - its turn ending meanwhile is not its
+ * answer: their reports start its next turn. Ported from BackgroundWork.kt.
+ */
+export class BackgroundWork {
+  private readonly going = new Set<string>()
+  private readonly commands = new Set<string>()
+  private readonly helpersCommands = new Map<string, number>()
+  private levels = false
+
+  busy(now = Date.now()): boolean {
+    if (this.going.size > 0) return true
+    return [...this.commands].some((id) => {
+      const at = this.helpersCommands.get(id)
+      return at !== undefined && now - at < HELPERS_COMMAND_MS
+    })
+  }
+
+  overdue(now = Date.now()): boolean {
+    return [...this.commands].some((id) => {
+      const at = this.helpersCommands.get(id)
+      return at !== undefined && now - at >= HELPERS_COMMAND_MS
+    })
+  }
+
+  read(event: Record<string, unknown>, now = Date.now()): void {
+    if (event.type !== 'system') return
+    const live = (task: Record<string, unknown>): boolean => Boolean(str(task.task_id)) && task.ambient !== true && task.skip_transcript !== true
+    const waitedFor = (task: Record<string, unknown>): boolean => live(task) && REPORTING.has(str(task.task_type))
+    const command = (task: Record<string, unknown>): boolean => live(task) && str(task.task_type) === 'local_bash'
+    switch (event.subtype) {
+      case 'background_tasks_changed': {
+        if (!Array.isArray(event.tasks)) return
+        const tasks = (event.tasks as unknown[]).filter((t): t is Record<string, unknown> => Boolean(t) && typeof t === 'object')
+        this.levels = true
+        this.going.clear()
+        for (const task of tasks) if (waitedFor(task)) this.going.add(str(task.task_id))
+        this.commands.clear()
+        for (const task of tasks) if (command(task)) this.commands.add(str(task.task_id))
+        return
+      }
+      case 'task_started':
+        if (command(event) && event.owned_by_subagent === true) this.helpersCommands.set(str(event.task_id), now)
+        if (this.levels) return
+        if (waitedFor(event)) this.going.add(str(event.task_id))
+        if (command(event)) this.commands.add(str(event.task_id))
+        return
+      case 'task_notification':
+        this.helpersCommands.delete(str(event.task_id))
+        if (this.levels) return
+        this.going.delete(str(event.task_id))
+        this.commands.delete(str(event.task_id))
+        return
+    }
+  }
+}

@@ -187,7 +187,8 @@ describe('ScenarioEngine', () => {
     expect(going.run.question).toBeNull()
     going.resume()
     const run = await end()
-    expect(run.steps[0]?.summary).toBe('answered: {"Which colour?":"Blue"}')
+    // The answer may reach the card before or after the resume's own word: either way it is in what was judged.
+    expect(run.steps[0]?.summary).toContain('answered: {"Which colour?":"Blue"}')
   })
 
   it('picks up a run that fell over on the card it stood on, over its conversation, with the reason it failed', async () => {
@@ -224,10 +225,109 @@ describe('ScenarioEngine', () => {
     expect(carryOnPoint({ ...base, steps: [{ state: 'done' }] } as unknown as StoredRun)).toBeUndefined()
   })
 
-  it('says plainly that a stage run once per item of a list is not supported yet', async () => {
-    start(scenario([stage('a', [card('c1', 'for [[item]]')], { each: { name: 'item', description: 'files' } })]))
-    expect(await end()).toMatchObject({ state: 'failed', error: expect.stringContaining('once per item of a list') as string })
+  it('runs a stage once per item of the list the head gives, the item written into each pass', async () => {
+    start(scenario([stage('a', [card('c1', 'review [[file]] closely')], { each: { name: 'file', description: 'the files to review' } }), stage('b', [card('c2', 'sum up')])]))
+    const run = await end()
+    expect(run.state).toBe('done')
+    expect(run.steps.map((s) => [s.stageId, s.pass, s.item?.label ?? '', s.state])).toEqual([
+      ['a', 1, 'First file', 'done'],
+      ['a', 2, 'Second file', 'done'],
+      ['b', 1, '', 'done'],
+    ])
+    expect(run.steps[1]?.prompt).toBe('review b.ts closely')
+    expect(run.total).toBe(3)
   })
+
+  it('skips a stage whose list is empty, and ends a run whose list is too long', async () => {
+    start(scenario([stage('a', [card('c1', 'EMPTY-LIST [[file]]')], { each: { name: 'file', description: 'none' } }), stage('b', [card('c2', 'sum up')])]))
+    const run = await end()
+    expect(run.state).toBe('done')
+    expect(run.steps.map((s) => [s.stageId, s.state])).toEqual([['a', 'skipped'], ['b', 'done']])
+
+    finished = undefined
+    start(scenario([stage('a', [card('c1', 'LONG-LIST [[file]]')], { each: { name: 'file', description: 'many' } })]))
+    expect(await end()).toMatchObject({ state: 'failed', failure: 'longList' })
+  })
+
+  it('gives an item put off a second go after the rest of the list', async () => {
+    start(scenario([stage('a', [card('c1', 'LATER-ONCE [[file]]')], { each: { name: 'file', description: 'files' } })]))
+    const run = await end()
+    expect(run.state).toBe('done')
+    expect(run.steps.map((s) => [s.pass, s.item?.label, s.verdict, s.item?.again ?? ''])).toEqual([
+      [1, 'First file', 'later', ''],
+      [2, 'Second file', 'done', ''],
+      [3, 'First file', 'done', 'the service was down'],
+    ])
+  })
+
+  it('hands a card its session could not finish to the head, which finishes it itself', async () => {
+    start(scenario([stage('a', [card('c1', 'CANNOT do it'), card('c2', 'then this')])], { onGiveUp: 'head' }))
+    const run = await end()
+    expect(run.state).toBe('done')
+    expect(run.steps[0]).toMatchObject({ state: 'done', takeOver: 'it could not', handoff: 'finished by the head' })
+    expect(run.notes.map((n) => n.text)).toContain('I finished it myself.')
+  })
+
+  it('waits for the helpers a card started before judging it', async () => {
+    start(scenario([stage('a', [card('c1', 'HELPERS please')])]), { tickMs: 50 })
+    const run = await end()
+    expect(run.state).toBe('done')
+    expect(run.steps[0]?.summary).toBe('started a helper\n\nthe helper reported: all fine')
+  })
+
+  it('takes the person\'s words to the head, and passes on what is for the card', async () => {
+    const going = start(scenario([stage('a', [card('c1', 'HANG here')])]))
+    await waitFor(() => (going.run.steps[0]?.state === 'running' ? true : undefined), 10_000)
+    expect(going.tell('tell the card PASS-ON to hurry')).toBe(true)
+    await waitFor(() => (going.run.notes.some((n) => n.relayed) ? true : undefined), 10_000)
+    const notes = going.run.notes
+    expect(notes.find((n) => n.who === 'person')).toMatchObject({ text: 'tell the card PASS-ON to hurry', deliveredAt: expect.any(Number) as number })
+    expect(notes.find((n) => n.relayed)).toMatchObject({ text: 'Passing it on.', relayed: 'hurry up' })
+    const run = await end()
+    expect(run.steps[0]?.summary).toBe('relayed: hurry up')
+  })
+
+  it('rests on a limit and carries on by itself at its reset', async () => {
+    const going = start(scenario([stage('a', [card('c1', 'LIMIT-ONCE work')])]))
+    await waitFor(() => (going.run.limit ? true : undefined), 10_000)
+    expect(going.run.state).toBe('paused')
+    expect(going.run.notes.at(-1)).toMatchObject({ who: 'panel', move: { reason: 'limit', waits: true } })
+    expect(going.run.notes.at(-1)?.text).toMatch(/^The 5-hour limit of .* ran out\. The run waits and goes on by itself at \d\d:\d\d\.$/)
+    // The person does not wait for the reset: resume tries now.
+    going.resume()
+    const run = await end()
+    expect(run.state).toBe('done')
+    expect(run.limit).toBeUndefined()
+  })
+
+  it('follows the account the person chooses, raising its processes again over their conversations', async () => {
+    const env = (account: string) => ({ FAKE_ACCOUNT: account })
+    engine = new ScenarioEngine({
+      launch: { executable: fakeClaude(), cwd, env: env('a'), appendPrompt: true, defaultModel: '', defaultEffort: '' },
+      run: {
+        id: 'r1', scenarioId: 's1', scenarioName: 'Round', scope: 'project', snapshot: scenario([stage('a', [card('c1', 'SLOW-CARD here')])]), startedAt: Date.now(), finishedAt: 0, state: 'starting', runFrom: '',
+        inputs: {}, total: 0, headConversationId: '', steps: [], notes: [], question: null, failure: '', error: '', cost: 0, tokens: 0,
+      },
+      account: 'a',
+      environment: env,
+      labelOf: (account) => `account ${account}`,
+      onChange: () => {},
+      onFinished: (run) => {
+        finished = run
+      },
+      noteConversation: () => {},
+    })
+    const going = engine
+    going.begin()
+    await waitFor(() => (going.run.steps[0]?.state === 'running' ? true : undefined), 10_000)
+    going.follow('b')
+    expect(going.run.notes.at(-1)).toMatchObject({ who: 'panel', text: 'Moved the run to account b - the account you chose.' })
+    const run = await end()
+    expect(run.state).toBe('done')
+    // The card came up again on the chosen account, its work started over (no transcript to carry on).
+    expect(run.steps[0]?.summary).toBe('did: SLOW-CARD here [b]')
+  })
+
 })
 
 describe('what the head says', () => {

@@ -571,6 +571,25 @@ describe('SessionHub', () => {
     expect(await waitFor(() => find('scenarioOutcome'))).toEqual({ type: 'scenarioOutcome', ok: false, code: 'runNotResumable' })
   })
 
+  it("passes the person's words to a run's main thread, and says when the run is over", async () => {
+    make()
+    hub!.handle({
+      type: 'scenarioSave',
+      scope: 'project',
+      scenario: { name: 'Talk', inputs: [], stages: [{ id: 'a', title: 'A', repeat: 1, untilDone: false, cards: [{ id: 'c', title: 'Card', prompt: 'HANG here', slots: [], dod: '', after: '', model: '', effort: '', permissionMode: '' }] }] },
+    })
+    hub!.handle({ type: 'scenarioRun', id: str((find('scenarioSaved')!.scenario as Message).id), scope: 'project', inputs: {} })
+    const runId = str((await waitFor(() => find('scenarioStarted'))).runId)
+    await waitFor(() => find('scenarioRun', (m) => ((m.run as { steps: { state: string }[] }).steps[0]?.state ?? '') === 'running'), 10_000)
+    hub!.handle({ type: 'scenarioTell', runId, text: 'how is it going?' })
+    const heard = await waitFor(() => find('scenarioRun', (m) => (m.run as { notes: { text: string }[] }).notes.some((n) => n.text === 'Noted.')), 10_000)
+    expect((heard.run as { notes: { who?: string; text: string }[] }).notes.find((n) => n.who === 'person')?.text).toBe('how is it going?')
+    hub!.handle({ type: 'scenarioStop', runId })
+    await waitFor(() => find('scenarioRun', (m) => (m.run as Message).state === 'stopped'), 10_000)
+    hub!.handle({ type: 'scenarioTell', runId, text: 'too late' })
+    expect(find('scenarioOutcome')).toEqual({ type: 'scenarioOutcome', ok: false, code: 'runOver' })
+  })
+
   it('tells the page when the CLI is missing', async () => {
     make({ executable: path.join(home, 'no-such-claude') }).handle({ type: 'checkAuth' })
     expect(await waitFor(() => find('auth'))).toMatchObject({ installed: false, loggedIn: false })

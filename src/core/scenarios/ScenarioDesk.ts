@@ -16,11 +16,14 @@ const REDRAW_MS = 250
 const WRITE_MS = 2_000
 const LIVE_MS = 1_000
 
-/** What a run's start needs from the hub: how to raise its processes, or why it cannot. */
-export type LaunchAnswer = { launch: EngineLaunch } | { refused: string }
+/** What a run's start needs from the hub: how to raise its processes on which account, or why it cannot. */
+export type LaunchAnswer = { launch: EngineLaunch; account: string } | { refused: string }
 
 export interface ScenarioDeskOptions {
   launch: () => Promise<LaunchAnswer>
+  /** Another account's environment, for a run that follows the person's choice; undefined when it will not resolve. */
+  environment: (account: string) => Record<string, string> | undefined
+  labelOf: (account: string) => string
   conversations: ScenarioConversations
   log: (line: string) => void
 }
@@ -110,6 +113,14 @@ export class ScenarioDesk {
       case 'scenarioStop':
         this.live.get(str(message.runId))?.engine.stop()
         return true
+      case 'scenarioTell': {
+        const holder = this.live.get(str(message.runId))
+        const images = Array.isArray(message.images)
+          ? (message.images as unknown[]).filter((i): i is { mediaType: string; data: string } => Boolean(i) && typeof i === 'object' && typeof (i as Record<string, unknown>).data === 'string')
+          : []
+        if (!holder || !holder.engine.tell(str(message.text), images, message.tokens)) this.outcome('runOver')
+        return true
+      }
       case 'scenarioPause':
         this.live.get(str(message.runId))?.engine.pause()
         return true
@@ -231,7 +242,7 @@ export class ScenarioDesk {
       cost: 0,
       tokens: 0,
     }
-    const holder = this.hold(record, answer.launch)
+    const holder = this.hold(record, answer.launch, answer.account)
     this.runs.keep(record)
     this.post({ type: 'scenarioStarted', runId: record.id })
     this.sendLive()
@@ -249,11 +260,14 @@ export class ScenarioDesk {
   }
 
   /** A run's engine, watched by the heartbeat while it goes. */
-  private hold(record: StoredRun, launch: EngineLaunch): Live {
+  private hold(record: StoredRun, launch: EngineLaunch, account: string): Live {
     const holder: Live = {
       engine: new ScenarioEngine({
         launch,
         run: record,
+        account,
+        environment: this.options.environment,
+        labelOf: this.options.labelOf,
         onChange: () => {
           holder.dirty = true
         },
@@ -278,7 +292,7 @@ export class ScenarioDesk {
     const answer = await this.options.launch()
     if ('refused' in answer) return this.outcome(answer.refused)
     if (this.live.has(runId)) return this.outcome('runBusy')
-    const holder = this.hold(record, answer.launch)
+    const holder = this.hold(record, answer.launch, answer.account)
     this.sendLive()
     this.startBeating()
     try {
@@ -292,6 +306,11 @@ export class ScenarioDesk {
     }
     if (this.live.has(runId)) this.runs.keep(holder.engine.run)
     this.sendList()
+  }
+
+  /** The person chose another account: every run going follows, as every tab does. */
+  followAccount(account: string): void {
+    for (const holder of this.live.values()) holder.engine.follow(account)
   }
 
   private ended(record: StoredRun): void {

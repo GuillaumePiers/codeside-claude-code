@@ -1,5 +1,5 @@
 import type { Scenario, ScenarioCard, ScenarioRunItem, ScenarioStage } from '../../../webview/src/protocol'
-import { slotsToFill } from '../../../webview/src/scenarios/rules'
+import { MAX_STAGE_ITEMS, slotsToFill } from '../../../webview/src/scenarios/rules'
 
 /**
  * What the head of a scenario run is told, and how its answers are read. Ported from HeadTalk.kt; the panel's
@@ -24,6 +24,30 @@ export const CARD_BRIEFING =
   'the whole of what it sees. If you need a decision the task does not cover, ask for it: the ' +
   'main thread answers, and it answers quickly. A command you run in the background is not ' +
   'waited for: if you need what it returns, wait for it before you end your turn.'
+
+export const TAKE_OVER_BRIEFING =
+  'You are the main thread of a scenario run in the Codeside panel of VSCode, ' +
+  'and for now you are finishing the work of one card yourself, because its own session could ' +
+  'not. Nobody is watching this conversation as it is written. For this card you have the tools ' +
+  'and the trust every card of the run has, within what the briefing allows. When the work is ' +
+  'done, or cannot be, end with one or two sentences for the person, then a fenced json block ' +
+  'holding exactly the object the message handing you the card asked for.'
+
+export const TAKE_OVER_CARRY_ON = 'Carry on from where you stopped, and end with the object the message handing you this card asked for.'
+
+const AGAIN_CHARS = 600
+
+/** A card's briefing, and for a second go at an item, what the first go ran into. */
+export const cardBriefing = (again: string): string => {
+  if (!again.trim()) return CARD_BRIEFING
+  const reason = again.replace(/"/g, '\u201d').replace(/'/g, '\u2019').split(/\s+/).filter(Boolean).join(' ')
+  const cut = reason.length <= AGAIN_CHARS ? reason : `${reason.slice(0, AGAIN_CHARS)}...`
+  return (
+    `${CARD_BRIEFING} This is a second go at this task: an earlier go did not finish it, and the main ` +
+    `thread put it off until the rest of the list was done. What the earlier go ran into: ${cut} - look at ` +
+    'what it left behind before you start anything over.'
+  )
+}
 
 export const NO_OBJECT =
   'Your answer had no json object in it, so the panel has nothing to act on and the run cannot move. ' +
@@ -304,6 +328,154 @@ export const anotherPassRequest = (stage: ScenarioStage, pass: number, passes: n
     '',
     'Answer with `{"again": true|false, "reason": "..."}`.',
   ].join('\n')
+
+/** A stage that runs once per item of a list begins: the head gives the list, once. */
+export const listRequest = (
+  stage: ScenarioStage,
+  each: { name: string; description: string },
+  number: number,
+  stages: number,
+  prompts: { card: ScenarioCard; prompt: string }[],
+): string =>
+  [
+    `# Stage ${number} of ${stages} - ${untitled(stage.title)}: its list`,
+    '',
+    'This stage runs once for each item of a list, and the list is yours to give - now, once, before ' +
+      'any of its cards starts. Each item becomes a pass of its own: its cards run in fresh ' +
+      `sessions, with \`[[${each.name}]]\` in their prompts replaced by the item's value. The screen ` +
+      'draws one row per item, so give every item that belongs on the list and nothing else, in ' +
+      'the order the passes should run.',
+    '',
+    '## What the list is',
+    '',
+    each.description.trim() || '(Nothing was written. Go by the cards themselves.)',
+    '',
+    '## What every pass runs',
+    '',
+    ...prompts.flatMap(({ card, prompt }) => [`**${untitled(card.title)}**`, '', '```', prompt, '```', '']),
+    '---',
+    '',
+    'An empty list is an answer too: the stage is then skipped and the run goes on past it. A stage ' +
+      `takes at most ${MAX_STAGE_ITEMS} items, and a longer list ends the run rather than being cut ` +
+      'short - so do not shorten one to fit, and do not pad one either.',
+    'Answer with `{"items": [{"label": "...", "value": "..."}]}`. `value` is written into the ' +
+      'prompts exactly as it stands - give a link, a path or a name, not a sentence about one. ' +
+      '`label` is what the screen calls the item: a few words a person recognises it by.',
+  ].join('\n')
+
+/** A card its session could not finish, handed to the head to finish itself. */
+export const takeOverRequest = (card: ScenarioCard, prompt: string, why: string, said: string | undefined, transcript: string | undefined): string => {
+  const lines = [
+    '# You are finishing this card yourself',
+    '',
+    `The card "${untitled(card.title)}" did not get to its definition of done: ${why.trim() || 'it said nothing about why'}`,
+    '',
+    'Its session is closed. This scenario hands such a card to you rather than ending the run, so from ' +
+      'this message until you answer with the object below, you do its work yourself. For this card ' +
+      'only, the rule that the main thread never writes to disk is lifted: you have the tools and the ' +
+      'trust every card of this run has, and you edit files, run commands and commit exactly as the ' +
+      'card would have.',
+    '',
+    'Do not start the card over. What it has done so far is on the disk - look at it first (git status, ' +
+      'git log, the files it wrote) and carry on from the first thing that is not done.',
+  ]
+  if (said === undefined) lines.push('What it said last is in the message that asked you for your verdict.')
+  else lines.push('', 'What it was saying when it stopped:', '', '---', said.trim() || '(nothing at all)', '---')
+  if (transcript) lines.push('', `Its whole conversation, every tool call included, is in ${transcript} - read it if what it did is not clear from the disk.`)
+  lines.push(
+    '',
+    '## What its session was told',
+    '',
+    '```',
+    prompt,
+    '```',
+    '',
+    '## Its definition of done',
+    '',
+    card.dod.trim() || '(nothing written - the work the prompt asks for being done is enough)',
+    '',
+    'The briefing still holds. Where it names a stop that is not yours to get past, that stays a stop ' +
+      'for you as well: answer that it is not done at once, with the reason, and change nothing.',
+    '',
+    'Finish within this turn. Whatever you start - a build, a check, a wait for CI - wait for it here ' +
+      'with a blocking call rather than in the background: the moment your turn ends, what you said ' +
+      'is read as your answer.',
+    '',
+    'When you are finished, say in one or two sentences what you did, then answer with one of these:',
+    '',
+    '- `{"done": true, "reason": "...", "handoff": "..."}` - it is finished. `handoff` is what ' +
+      'the cards after this one need, written out rather than referred to.',
+    '- `{"done": false, "reason": "..."}` - you could not finish it either. The run stops here.',
+    '',
+    'Once you have answered you are the main thread again: the next card goes to a session of its own, ' +
+      'and you no longer do a card\'s work yourself.',
+  )
+  return lines.join('\n')
+}
+
+const told = (said: string[]): string[] => [...said.flatMap((one) => ['---', one]), '---']
+
+/** The person wrote to the head while nothing was asked of it. */
+export const toldRequest = (said: string[], situation: string, toCard: boolean): string =>
+  [
+    '# The person running this scenario has written to you',
+    '',
+    situation,
+    '',
+    said.length > 1 ? 'They wrote, in this order:' : 'They wrote:',
+    '',
+    ...told(said),
+    '',
+    'This is a conversation, not a question about a card: answer them in a few sentences, and they read ' +
+      'your answer in the run\'s timeline as your reply. What they ask of you stands for the rest of the ' +
+      'run - the slots you fill, the verdicts you give - until they take it back, so say plainly what ' +
+      'you will do differently because of it. You can look at the project to answer them. What you ' +
+      'cannot do is reach a card you have not been handed, or change the order of the run; if they ask ' +
+      'for that, say so - pausing and stopping the run are their own buttons.',
+    '',
+    ...(toCard
+      ? [
+          'If part of it is for the card on the board, you can pass it on: its session reads your words ' +
+            'between two of its own steps, as coming from the main thread. Pass on only what the card ' +
+            'needs, in the words it needs them in.',
+          '',
+          'End with `{"toCard": "..."}` holding the words for the card, or `{}` when there is nothing to pass on.',
+        ]
+      : ['End with `{}`.']),
+  ].join('\n')
+
+/** The person wrote while the head was busy: their words lead the next thing it is asked. */
+export const withTold = (said: string[], question: string): string =>
+  [
+    said.length > 1
+      ? 'Before the message below: the person running this scenario wrote to you while you were busy, in this order.'
+      : 'Before the message below: the person running this scenario wrote to you while you were busy.',
+    '',
+    ...told(said),
+    '',
+    'What they ask of you stands for the rest of the run, until they take it back. Answer them in the ' +
+      'sentences that go with your answer below - those are what they read in the timeline - and then ' +
+      'answer the message below exactly as it asks.',
+    '',
+    '---',
+    '',
+    question,
+  ].join('\n')
+
+/** The person wrote while the head is finishing a card itself. */
+export const toldMidWork = (said: string[]): string =>
+  [
+    'The person running this scenario has written to you while you are finishing this card:',
+    '',
+    ...told(said),
+    '',
+    'Take it into the work, and carry on. When you are finished, end the way the message handing you the ' +
+      'card asked for, and say in your sentences what you did about this.',
+  ].join('\n')
+
+/** The head's words for the card on the board, passed on. */
+export const relayed = (words: string): string =>
+  `A word from the main thread, which the person running this scenario asked it to pass on to you:\n\n${words}`
 
 // --- Reading what the head said ------------------------------------------------------------------------------
 

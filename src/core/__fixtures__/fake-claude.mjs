@@ -182,6 +182,10 @@ const role = appended.includes('main thread of a scenario run') ? 'head' : appen
 let spent = 0
 let headMode = ''
 let retried = false
+let putOffOnce = false
+let limitedOnce = false
+let hanging = false
+let slowCard
 const reply = (text) => {
   spent += 0.01
   out({ type: 'assistant', message: { role: 'assistant', id: `msg-${spent}`, content: [{ type: 'text', text }] } })
@@ -213,7 +217,20 @@ const scenarioTurn = (text) => {
       const names = [...text.matchAll(/^- \*\*([\w-]+)\*\* - /gm)].map((m) => m[1])
       return json('Filled.', { slots: Object.fromEntries(names.map((name) => [name, `value of ${name}`])) })
     }
+    if (text.includes('Answer with `{"items"')) {
+      if (text.includes('EMPTY-LIST')) return json('Nothing to list.', { items: [] })
+      if (text.includes('LONG-LIST')) return json('Many.', { items: Array.from({ length: 51 }, (_, i) => ({ label: `f${i}`, value: `f${i}.ts` })) })
+      return json('Two files.', { items: [{ label: 'First file', value: 'a.ts' }, { label: 'Second file', value: 'b.ts' }] })
+    }
+    if (text.includes('# You are finishing this card yourself')) return json('I finished it myself.', { done: true, reason: 'done', handoff: 'finished by the head' })
+    if (text.includes('# The person running this scenario has written to you')) {
+      return text.includes('PASS-ON') ? json('Passing it on.', { toCard: 'hurry up' }) : json('Noted.', {})
+    }
     if (text.includes('Judge it against its definition of done')) {
+      if (text.includes('LATER-ONCE') && text.includes('`{"later"') && !putOffOnce) {
+        putOffOnce = true
+        return json('Later.', { later: 'the service was down' })
+      }
       if (text.includes('please retry') && !retried) {
         retried = true
         return json('Not yet.', { retry: 'do the rest' })
@@ -235,9 +252,37 @@ const scenarioTurn = (text) => {
   if (text.includes('RUN-CMD')) {
     return ask({ tool_name: 'Bash', tool_use_id: 'c1', input: { command: 'rm -rf build' } }, (answer) => reply(`bash: ${answer.behavior}`))
   }
-  if (text.includes('HANG')) return
+  if (text.includes('HANG')) {
+    hanging = true
+    return
+  }
+  if (text.startsWith('A word from the main thread')) return reply(`relayed: ${text.split('\n\n')[1]}`)
+  if (text.includes('HELPERS')) {
+    out({ type: 'system', subtype: 'task_started', task_id: 't1', task_type: 'local_agent', description: 'a helper' })
+    reply('started a helper')
+    setTimeout(() => {
+      out({ type: 'system', subtype: 'task_notification', task_id: 't1', status: 'completed' })
+      reply('the helper reported: all fine')
+    }, 150)
+    return
+  }
+  if (text.includes('LIMIT-ONCE') && !limitedOnce) {
+    limitedOnce = true
+    out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor(Date.now() / 1000) + 3600 } })
+    out({ type: 'assistant', error: 'rate_limit', parent_tool_use_id: null, message: { role: 'assistant', id: 'limit', content: [{ type: 'text', text: "You've hit your limit" }] } })
+    out({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your limit", session_id: `${role}-${process.pid}` })
+    return
+  }
+  const account = process.env.FAKE_ACCOUNT ? ` [${process.env.FAKE_ACCOUNT}]` : ''
+  if (text.includes('SLOW-CARD')) {
+    slowCard = setTimeout(() => {
+      slowCard = undefined
+      reply(`did: ${text.split('\n')[0]}${account}`)
+    }, 400)
+    return
+  }
   if (text === 'do the rest') return reply('did the rest')
-  return reply(`did: ${text.split('\n')[0]}`)
+  return reply(`did: ${text.split('\n')[0]}${account}`)
 }
 let stubborn = false
 let waiting
@@ -325,6 +370,13 @@ lines.on('line', (line) => {
           },
         },
       })
+    } else if (subtype === 'interrupt' && (hanging || slowCard)) {
+      // A scenario card cut short, as the CLI closes an interrupted turn.
+      hanging = false
+      clearTimeout(slowCard)
+      slowCard = undefined
+      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: {} } })
+      out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: '', session_id: `${role}-${process.pid}` })
     } else if (subtype === 'interrupt' && slowTurn && !stubborn) {
       // A slow turn stops as the CLI stops one; a stubborn one, or nothing under way, gets no answer.
       clearTimeout(slowTurn)
