@@ -274,6 +274,80 @@ describe('SessionHub', () => {
       expect(fs.readdirSync(path.join(home, 'codeside', 'accounts'))).toEqual([])
     })
 
+    /** Signs a second account in through the screen; it becomes the one in use, being the first added. */
+    const addAccount = async (): Promise<string> => {
+      hub!.handle({ type: 'accountAdd' })
+      await waitFor(() => (accountsOf()?.current ? true : undefined))
+      return str(accountsOf()!.current)
+    }
+    const initOf = (sessionId: string, after = 0): Message | undefined =>
+      posted.slice(after).find((m) => m.type === 'agent' && m.sessionId === sessionId && (m.event as Message).subtype === 'init')
+
+    it('moves a quiet tab onto the account chosen: its process goes, the next message resumes on the new one', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      const argsFile = path.join(home, 'args.jsonl')
+      process.env.FAKE_CLAUDE_ARGS = argsFile
+      try {
+        make({ editor: withTerminal(), accountPollMs: 20 })
+        hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+        await waitFor(() => find('status', (m) => m.sessionId === 't1' && m.state === 'idle'))
+        writeJsonl(path.join(home, 'projects', slugFor(project), 'fake-session-1.jsonl'), [{ type: 'user', uuid: 'u1', message: { content: 'hello' } }])
+
+        const id = await addAccount()
+        expect(await waitFor(() => find('processReplaced', (m) => m.sessionId === 't1'))).toEqual({ type: 'processReplaced', sessionId: 't1' })
+        expect(find('turnStopped')).toBeUndefined()
+
+        const before = posted.length
+        hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: 'again' })
+        const init = await waitFor(() => initOf('t1', before))
+        expect((init.event as Message).fake_account).toBe('second@example.com')
+        expect(posted.slice(before).find((m) => m.type === 'account')).toEqual({ type: 'account', sessionId: 't1', accountId: id })
+        const launches = fs.readFileSync(argsFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as string[]).filter((args) => args[0] === '--print' && !args.includes('--safe-mode'))
+        expect(launches.at(-1)).toEqual(expect.arrayContaining(['--resume', 'fake-session-1']))
+      } finally {
+        delete process.env.FAKE_CLAUDE_ARGS
+      }
+    })
+
+    it('stops a turn under way to move it, and its queued message goes to the new process', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ editor: withTerminal(), accountPollMs: 20 })
+      await addAccount()
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'very slow turn' })
+      await waitFor(() => initOf('t1'))
+      hub!.handle({ type: 'queuePrompt', sessionId: 't1', id: 'q1', text: 'after the move' })
+
+      const before = posted.length
+      hub!.handle({ type: 'accountUse', id: '' })
+      expect(find('turnStopped')).toEqual({ type: 'turnStopped', sessionId: 't1', reason: 'account' })
+      await waitFor(() => posted.slice(before).find((m) => m.type === 'processReplaced'))
+      const init = await waitFor(() => initOf('t1', before))
+      expect((init.event as Message).fake_account).toBe('someone@example.com')
+    })
+
+    it('takes down a turn that will not stop, once its time is up', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ editor: withTerminal(), accountPollMs: 20, accountMoveDeadlineMs: 100 })
+      await addAccount()
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'very slow stubborn turn' })
+      await waitFor(() => initOf('t1'))
+      const before = posted.length
+      hub!.handle({ type: 'accountUse', id: '' })
+      await waitFor(() => posted.slice(before).find((m) => m.type === 'processReplaced'))
+      expect(posted.slice(before).find((m) => m.type === 'status' && m.sessionId === 't1')).toMatchObject({ state: 'idle' })
+    })
+
+    it('leaves a tab already on the chosen account alone', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ editor: withTerminal(), accountPollMs: 20 })
+      await addAccount()
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      await waitFor(() => find('status', (m) => m.sessionId === 't1' && m.state === 'idle'))
+      const before = posted.length
+      hub!.handle({ type: 'accountUse', id: str(accountsOf()!.current) })
+      expect(posted.slice(before).find((m) => m.type === 'processReplaced' || m.type === 'turnStopped')).toBeUndefined()
+    })
+
     it('says why an account could not be added, and never runs a turn on a drawer that is gone', async () => {
       process.env.FAKE_CLAUDE_HOME = home
       make({ accountPollMs: 20 })

@@ -262,7 +262,7 @@ export class Accounts {
    * Whether the sign-in into [pending]'s drawer has landed, and as whom. The CLI's own account signed in a
    * second way is refused (`twin`); an account already on the list gets the new drawer and loses its old one.
    */
-  async completeSignIn(pending: Account): Promise<{ landed: 'no' } | { landed: 'twin' } | { landed: 'yes'; account: Account }> {
+  async completeSignIn(pending: Account): Promise<{ landed: 'no' } | { landed: 'twin' } | { landed: 'yes'; account: Account; renewed: boolean }> {
     const status = await this.status(pending.id)
     if (!status?.loggedIn) return { landed: 'no' }
     const who = await this.identityOf(pending.id)
@@ -293,7 +293,7 @@ export class Accounts {
         if (data.current === '' && !data.accounts.some((a) => a.id !== account.id && !isPending(a))) data.current = account.id
       })
     }
-    return { landed: 'yes', account: this.registry.account(account.id) ?? account }
+    return { landed: 'yes', account: this.registry.account(account.id) ?? account, renewed: held !== undefined }
   }
 
   abandonSignIn(pending: Account): void {

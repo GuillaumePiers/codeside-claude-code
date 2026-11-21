@@ -176,6 +176,7 @@ const said = []
 /** Messages the file copies were kept for: they survive a cut of the conversation. */
 const checkpoints = new Set()
 let slowTurn
+let stubborn = false
 let waiting
 const lines = readline.createInterface({ input: process.stdin })
 lines.on('line', (line) => {
@@ -254,6 +255,13 @@ lines.on('line', (line) => {
           },
         },
       })
+    } else if (subtype === 'interrupt' && slowTurn && !stubborn) {
+      // A slow turn stops as the CLI stops one; a stubborn one, or nothing under way, gets no answer.
+      clearTimeout(slowTurn)
+      slowTurn = undefined
+      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: {} } })
+      out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '[Request interrupted by user]' }] } })
+      out({ type: 'result', subtype: 'error_during_execution', session_id: session })
     } else if (subtype === 'initialize') {
       // The profile is fetched with the credential in use and written into this config directory's file.
       const held = credential()
@@ -375,6 +383,7 @@ lines.on('line', (line) => {
     return
   }
   if (text.includes('slow turn')) {
+    stubborn = text.includes('stubborn')
     slowTurn = setTimeout(() => {
       slowTurn = undefined
       finish(`slow: ${text}`)

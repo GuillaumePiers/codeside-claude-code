@@ -97,6 +97,8 @@ export interface HubOptions {
   /** How often and how long a sign-in in a terminal is waited for (tests shorten them). */
   accountPollMs?: number
   accountWaitMs?: number
+  /** How long a turn stopped for an account change may take to end before its process is taken down. */
+  accountMoveDeadlineMs?: number
   /**
    * Where this project's open tabs and drafts are kept between restarts (VSCode's workspaceState), so
    * they come back when the project is opened again.
@@ -209,6 +211,8 @@ const SEARCH_LIMIT = 50
 const SEARCH_TEXT_LIMIT = 3_000
 /** Late enough not to compete with the opening of the project, early enough to be done before anybody searches. */
 const SEARCH_WARM_UP_MS = 20_000
+/** The same allowance the panel's Stop gives a turn before it offers to kill the process. */
+const ACCOUNT_MOVE_DEADLINE_MS = 8_000
 const ERROR_LIMIT = 160
 
 /** The CLI can be verbose when it is unhappy; the strip above the results has room for one line. */
@@ -274,6 +278,13 @@ export class SessionHub {
   private configChanging = false
   /** Tabs whose process has to be raised again once its turn ends (an MCP server added or removed). */
   private readonly restartPending = new Set<string>()
+  /**
+   * Tabs whose turn was stopped so they can move to the account now chosen, by tab: the process being
+   * replaced, and the deadline after which it is taken down anyway.
+   */
+  private readonly moving = new Map<string, { process: ClaudeProcess; timer: NodeJS.Timeout }>()
+  /** Tabs to raise again on their account's new drawer once their turn ends. */
+  private readonly renewing = new Set<string>()
   private disposed = false
 
   constructor(private readonly options: HubOptions) {
@@ -291,6 +302,7 @@ export class SessionHub {
       post: options.post,
       terminal: options.editor ? (name, command, args, env) => options.editor!.runInTerminal(name, command, args, env) : undefined,
       onCurrentChanged: () => this.accountChanged(),
+      onRenewed: (id) => this.relaunchOn(id),
       log: options.log,
       pollMs: options.accountPollMs,
       waitMs: options.accountWaitMs,
@@ -750,6 +762,8 @@ export class SessionHub {
     this.disposed = true
     clearTimeout(this.searchWarmUp)
     this.accountDesk.dispose()
+    for (const move of this.moving.values()) clearTimeout(move.timer)
+    this.moving.clear()
     this.aiRuns.stopAll()
     for (const tab of this.tabs.values()) tab.process?.kill()
     this.tabs.clear()
@@ -1939,7 +1953,8 @@ export class SessionHub {
       model: tab.model,
       effort: tab.effort,
       mode: tab.mode,
-      resume: tab.conversationId,
+      // A conversation id the CLI handed out before a word was written has nothing to resume onto.
+      resume: tab.conversationId && transcriptFile(this.options.cwd, tab.conversationId) ? tab.conversationId : undefined,
       // A fork not started yet comes up as a new conversation holding its source up to the line it was cut at.
       fork: !tab.conversationId && tab.fork?.at ? { from: tab.fork.source, at: tab.fork.at } : undefined,
       settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
@@ -2074,10 +2089,77 @@ export class SessionHub {
 
   // --- Sign-in ----------------------------------------------------------------------
 
-  /** New conversations start on another account, or its sign-in changed: the gate and the catalogue follow. */
+  /**
+   * New conversations start on another account, or its sign-in changed: the gate and the catalogue follow,
+   * and so does every open tab - choosing an account means "this is what I am working on now".
+   */
   private accountChanged(): void {
     this.modelsAsked = false
     void this.sendAuth()
+    const target = this.accounts.current()
+    for (const tab of this.tabs.values()) if (tab.process && tab.account !== target) this.moveTab(tab)
+  }
+
+  /**
+   * A tab onto the account in use: a new process over the same transcript, since the CLI reads its
+   * credential once, at start. A quiet tab just lets its process go - the next message raises one on the
+   * new account. A turn under way is stopped the way Stop does it, and the move lands when it has ended.
+   */
+  private moveTab(tab: Tab): void {
+    const process = tab.process
+    if (!process || this.moving.get(tab.id)?.process === process) return
+    if (tab.status !== 'running') {
+      this.dropProcess(tab)
+      return
+    }
+    process.interrupt()
+    this.options.post({ type: 'turnStopped', sessionId: tab.id, reason: 'account' })
+    const timer = setTimeout(() => {
+      // A turn that would not stop is a tab left on the subscription the person moved away from.
+      if (this.moving.get(tab.id)?.process !== process) return
+      this.moving.delete(tab.id)
+      if (tab.process === process) {
+        this.dropProcess(tab)
+        this.setStatus(tab, 'idle')
+      }
+    }, this.options.accountMoveDeadlineMs ?? ACCOUNT_MOVE_DEADLINE_MS)
+    timer.unref()
+    this.moving.set(tab.id, { process, timer })
+  }
+
+  /** At the end of a turn, before the queue goes: the move or the relaunch waiting on it. */
+  private settleMove(tab: Tab): void {
+    const move = this.moving.get(tab.id)
+    if (move) {
+      this.moving.delete(tab.id)
+      clearTimeout(move.timer)
+      if (tab.process === move.process && tab.account !== this.accounts.current()) this.dropProcess(tab)
+    }
+    if (this.renewing.delete(tab.id) && tab.process) this.dropProcess(tab)
+  }
+
+  /** An account signed in again into a new drawer: its live processes still read the deleted one. */
+  private relaunchOn(id: string): void {
+    for (const tab of this.tabs.values()) {
+      if (!tab.process || tab.account !== id) continue
+      // The same subscription on both sides: a turn under way keeps its answer and is relaunched after it.
+      if (tab.status === 'running') this.renewing.add(tab.id)
+      else this.dropProcess(tab)
+    }
+  }
+
+  /**
+   * The tab's process goes: what it held - cards waiting on it, mods' states, background agents and
+   * commands - goes with it, and the page is told so it can close what was still ticking.
+   */
+  private dropProcess(tab: Tab): void {
+    const old = tab.process
+    if (!old) return
+    tab.process = undefined
+    this.withdrawAll(tab)
+    this.letModsGo(tab)
+    old.kill()
+    this.options.post({ type: 'processReplaced', sessionId: tab.id })
   }
 
   private async sendAuth(): Promise<void> {
@@ -2391,6 +2473,7 @@ export class SessionHub {
     this.stats.noteStatus(tab.id, status === 'running')
     this.options.post({ type: 'status', sessionId: tab.id, state: status })
     // The turn is over, whichever way it ended: a process waiting to be raised again goes first, then the queue.
+    if (status === 'idle') this.settleMove(tab)
     if (status === 'idle' && this.restartPending.delete(tab.id)) this.restartProcess(tab)
     if (status === 'idle') this.runQueued(tab)
   }

@@ -17,8 +17,10 @@ export interface AccountDeskOptions {
   post: (message: unknown) => void
   /** A terminal the person can see, with these variables added; absent when there is no editor. */
   terminal?: (name: string, command: string, args: string[], env: Record<string, string>) => Promise<void>
-  /** The account new conversations start on has changed, or its sign-in has. */
+  /** The account new conversations start on has changed, or its sign-in has: the open tabs follow it. */
   onCurrentChanged: () => void
+  /** An account got a new drawer: the processes still reading the old one are raised again. */
+  onRenewed?: (id: string) => void
   log: (line: string) => void
   pollMs?: number
   waitMs?: number
@@ -200,7 +202,10 @@ export class AccountDesk {
         }
         this.adding = undefined
         if (landing.landed === 'twin') this.outcome('already-here')
-        else this.options.onCurrentChanged()
+        else {
+          if (landing.renewed) this.options.onRenewed?.(landing.account.id)
+          this.options.onCurrentChanged()
+        }
         this.sendList(true)
       })()
     }, this.options.pollMs ?? POLL_MS)
@@ -258,11 +263,11 @@ export class AccountDesk {
 
   private forget(id: string): void {
     if (id === '') return this.sendList(false)
-    const wasCurrent = this.accounts.current() === id
     this.stopSignIn(id)
     this.accounts.forget(id)
     this.health.delete(id)
-    if (wasCurrent) this.options.onCurrentChanged()
+    // Tabs still running on it move to the account in use, whether or not it was that one.
+    this.options.onCurrentChanged()
     this.sendList(false)
   }
 
