@@ -34,8 +34,40 @@ if (args[0] === '--version') {
   process.exit(0)
 }
 
+// Accounts: CLAUDE_SECURESTORAGE_CONFIG_DIR names the drawer the credential is filed in; empty or unset is
+// the CLI's own one (a `default-signed-out` mark in CLAUDE_CONFIG_DIR signs it out). The address `auth status`
+// prints is the shared file's - always the default one's, as the real CLI's can be wrong.
+const drawer = process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR
+const configDir = process.env.CLAUDE_CONFIG_DIR ?? ''
+const defaultOut = () => fs.existsSync(`${process.env.FAKE_CLAUDE_HOME ?? configDir}/default-signed-out`)
+const credential = () => {
+  if (!drawer) return defaultOut() ? undefined : { email: 'someone@example.com', org: 'org-1', plan: 'pro' }
+  try {
+    return JSON.parse(fs.readFileSync(`${drawer}/.credentials.json`, 'utf8'))
+  } catch {
+    return undefined
+  }
+}
 if (args[0] === 'auth' && args[1] === 'status') {
-  out({ loggedIn: true, email: 'someone@example.com' })
+  const held = credential()
+  out({
+    loggedIn: Boolean(held),
+    authMethod: held ? 'claude.ai' : 'none',
+    projectsDirectory: `${process.env.FAKE_CLAUDE_HOME ?? configDir}/projects`,
+    ...(held ? { email: 'someone@example.com', subscriptionType: held.plan } : {}),
+  })
+  process.exit(0)
+}
+if (args[0] === 'auth' && args[1] === 'login') {
+  if (drawer) {
+    const [email, org, plan] = (process.env.FAKE_LOGIN_AS ?? 'second@example.com|org-2|max').split('|')
+    fs.writeFileSync(`${drawer}/.credentials.json`, JSON.stringify({ email, org, plan }))
+  } else fs.rmSync(`${configDir}/default-signed-out`, { force: true })
+  process.exit(0)
+}
+if (args[0] === 'auth' && args[1] === 'logout') {
+  if (drawer) fs.rmSync(`${drawer}/.credentials.json`, { force: true })
+  else fs.writeFileSync(`${configDir}/default-signed-out`, '')
   process.exit(0)
 }
 
@@ -222,6 +254,11 @@ lines.on('line', (line) => {
           },
         },
       })
+    } else if (subtype === 'initialize') {
+      // The profile is fetched with the credential in use and written into this config directory's file.
+      const held = credential()
+      if (held) fs.writeFileSync(`${configDir}/.claude.json`, JSON.stringify({ oauthAccount: { emailAddress: held.email, organizationUuid: held.org, organizationName: held.org } }))
+      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: {} } })
     } else if (subtype === 'get_context_usage') {
       out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { totalTokens: 1234, maxTokens: 200000 } } })
     } else if (subtype === 'apply_flag_settings') {
@@ -280,7 +317,7 @@ lines.on('line', (line) => {
   const text = message.message.content.map((block) => block.text ?? '').join('\n')
   said.push({ uuid: message.uuid, text })
   checkpoints.add(message.uuid)
-  out({ type: 'system', subtype: 'init', session_id: session, model: 'fake-model' })
+  out({ type: 'system', subtype: 'init', session_id: session, model: 'fake-model', fake_account: credential()?.email ?? 'nobody' })
   const finish = (reply) => {
     out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } })
     out({ type: 'result', subtype: 'success', session_id: session })

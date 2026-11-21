@@ -53,7 +53,7 @@ export const improveBody = (instructions: string, draft: string, attachments: st
 export const improvePrompt = async (
   executable: string,
   cwd: string,
-  options: { draft: string; attachments: string[]; rejected: string[]; instructions: string; settingSources?: string },
+  options: { draft: string; attachments: string[]; rejected: string[]; instructions: string; settingSources?: string; env?: Record<string, string> },
 ): Promise<{ text?: string; error?: string }> => {
   if (!options.draft.trim()) return { error: 'There is nothing in the field to rewrite.' }
   if (!(await supportsFlag(executable, '--tools'))) return { error: 'This needs a newer Claude Code - update it and try again.' }
@@ -69,7 +69,7 @@ export const improvePrompt = async (
   await add('--strict-mcp-config')
   await add('--no-session-persistence')
   if (options.settingSources) await add('--setting-sources', options.settingSources)
-  const run = await runCli(executable, args, cwd, improveBody(options.instructions, options.draft, options.attachments, options.rejected), TIMEOUT_MS)
+  const run = await runCli(executable, args, cwd, improveBody(options.instructions, options.draft, options.attachments, options.rejected), TIMEOUT_MS, options.env)
   const text = run.stdout.trim()
   return run.ok && text ? { text } : { error: run.stderr.trim() || 'The rewrite did not come back.' }
 }

@@ -146,6 +146,8 @@ export interface AiSearchRun {
   corpus: string
   query: string
   settingSources?: string
+  /** The account the run is billed to. */
+  env?: Record<string, string>
   /** The process, so the search can be cancelled. */
   onStarted: (stop: () => void) => void
   onStep: (step: AiStep) => void
@@ -180,7 +182,12 @@ export const aiSearch = async (run: AiSearchRun): Promise<void> => {
     outcome()
   }
 
-  const child = spawn(run.executable, args, { cwd: run.corpus, shell: process.platform === 'win32', stdio: ['pipe', 'pipe', 'pipe'] })
+  const child = spawn(run.executable, args, {
+    cwd: run.corpus,
+    env: run.env ? { ...process.env, ...run.env } : process.env,
+    shell: process.platform === 'win32',
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
   const timer = setTimeout(() => {
     child.kill()
     settle(() => run.onError('The search took too long and was stopped.'))

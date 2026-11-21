@@ -17,6 +17,8 @@ import { type Entry as ConfigEntry, commandFor, parseCatalog, settingsOf } from 
 import { BUILT_IN_INSTRUCTIONS, improvePrompt } from './Improver'
 import { agentTranscript } from './Agents'
 import { DebugTrail, debugReport } from './Feedback'
+import { Accounts } from './accounts/Accounts'
+import { AccountDesk } from './accounts/AccountDesk'
 import { AddedCommands, ModStates, changedCommands, clearedState, isModQuestion, modKindOf, modQuestionEvent, modSlotOf } from './Mods'
 import { SearchIndex, transcriptsOf } from './search/SearchIndex'
 import { snippetAround, type Hit } from './search/TextIndex'
@@ -90,6 +92,11 @@ export interface HubOptions {
   searchDir?: string
   /** How long after the start the search index is first built, in the background. */
   searchWarmUpMs?: number
+  /** Where the Claude accounts' registry and credential drawers live; `~/.codeside` when absent. */
+  accountsDir?: string
+  /** How often and how long a sign-in in a terminal is waited for (tests shorten them). */
+  accountPollMs?: number
+  accountWaitMs?: number
   /**
    * Where this project's open tabs and drafts are kept between restarts (VSCode's workspaceState), so
    * they come back when the project is opened again.
@@ -107,8 +114,8 @@ export interface HubOptions {
     monoFamily: () => string
     /** What the editor shows right now, or undefined when no file the agent can read is open. */
     snapshot: () => EditorSnapshot | undefined
-    /** Runs a command in a terminal the person can see; resolves when that terminal is closed. */
-    runInTerminal: (name: string, command: string, args: string[]) => Promise<void>
+    /** Runs a command in a terminal the person can see, with [env] added; resolves when that terminal is closed. */
+    runInTerminal: (name: string, command: string, args: string[], env?: Record<string, string>) => Promise<void>
     /** Remembers the path to the CLI given by hand (the codeside.claudePath setting). */
     setExecutablePath: (path: string) => Promise<void>
     /** Moves files or folders to the system trash. */
@@ -175,6 +182,8 @@ const REWIND_TIMEOUT_MS = 30_000
 interface Tab extends TabState {
   process?: ClaudeProcess
   status: 'idle' | 'running'
+  /** The Claude account its process runs on, fixed when the process starts ('' is the CLI's own sign-in). */
+  account?: string
 }
 
 /** How long a side question (`/btw`) is waited for: a call to the model over the whole conversation. */
@@ -246,6 +255,8 @@ export class SessionHub {
   private filesSentAt = 0
   private readonly closed = new ClosedTabs()
   private readonly trail = new DebugTrail()
+  private readonly accounts: Accounts
+  private readonly accountDesk: AccountDesk
   /** What each tab's mods have standing (a status per mod, the panes they hold open) - see Mods.ts. */
   private readonly modStates = new ModStates()
   /** The commands mods registered after their process's first catalogue, for the `/` hint. */
@@ -267,6 +278,23 @@ export class SessionHub {
 
   constructor(private readonly options: HubOptions) {
     this.settings = new Settings(options.store)
+    this.accounts = new Accounts({
+      directory: options.accountsDir ?? path.join(os.homedir(), '.codeside'),
+      executable: () => this.executable,
+      cwd: options.cwd,
+      log: options.log,
+    })
+    this.accountDesk = new AccountDesk({
+      accounts: this.accounts,
+      executable: () => this.executable,
+      cwd: options.cwd,
+      post: options.post,
+      terminal: options.editor ? (name, command, args, env) => options.editor!.runInTerminal(name, command, args, env) : undefined,
+      onCurrentChanged: () => this.accountChanged(),
+      log: options.log,
+      pollMs: options.accountPollMs,
+      waitMs: options.accountWaitMs,
+    })
     // The first build reads every transcript of the project: paid in the background, not at the first keystroke.
     this.searchWarmUp = setTimeout(() => {
       this.searchIndex()
@@ -345,6 +373,7 @@ export class SessionHub {
 
   handle(message: Message): void {
     const sessionId = str(message.sessionId)
+    if (this.accountDesk.handle(message)) return
     switch (message.type) {
       case 'ready':
         void this.attach()
@@ -720,6 +749,7 @@ export class SessionHub {
   dispose(): void {
     this.disposed = true
     clearTimeout(this.searchWarmUp)
+    this.accountDesk.dispose()
     this.aiRuns.stopAll()
     for (const tab of this.tabs.values()) tab.process?.kill()
     this.tabs.clear()
@@ -760,6 +790,7 @@ export class SessionHub {
     for (const tab of this.tabs.values()) for (const event of this.modStates.of(tab.id)) this.options.post({ type: 'agent', sessionId: tab.id, event })
     if (Object.keys(this.addedCommands.all()).length > 0) this.sendAddedCommands()
     this.dockChanged()
+    this.accountDesk.sendList(false)
     this.sendCommandHints()
     void this.sendProject()
     this.options.post(this.newTabDefaults())
@@ -833,11 +864,17 @@ export class SessionHub {
       runs.finished(id)
       return
     }
+    const env = this.accounts.variables(this.accounts.current())
+    if (!env) {
+      if (!runs.finished(id)) failed('The Claude account in use cannot be reached.')
+      return
+    }
     await aiSearch({
       executable: this.executable,
       corpus,
       query: str(message.query),
       settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
+      env,
       onStarted: (stop) => runs.started(id, stop),
       onStep: (step) => {
         if (runs.isCancelled(id)) return
@@ -982,15 +1019,22 @@ export class SessionHub {
   private async refreshModels(): Promise<void> {
     if (this.modelsAsked) return
     this.modelsAsked = true
-    const live = [...this.tabs.values()].find((tab) => tab.process)?.process
+    const account = this.accounts.current()
+    const live = [...this.tabs.values()].find((tab) => tab.process && tab.account === account)?.process
     let answer: Record<string, unknown> | undefined
     if (live) {
       answer = await live.control('list_models')
     } else {
+      const variables = this.accounts.variables(account)
+      if (!variables) {
+        this.modelsAsked = false
+        return
+      }
       const ping = new ClaudeProcess({
         executable: this.executable,
         cwd: this.options.cwd,
         ping: true,
+        env: variables,
         onEvent: (event) => {
           if (event.type === 'control_response') ping.handleControlResponse(event)
         },
@@ -1008,7 +1052,7 @@ export class SessionHub {
     }
     this.options.post({
       type: 'models',
-      account: '',
+      account,
       models: models
         .filter((model) => str(model.value))
         .map((model) => ({
@@ -1206,6 +1250,10 @@ export class SessionHub {
       .catch((error) => this.options.log(`could not save files before the turn: ${String(error)}`))
       .then(() => {
         const process = tab.process ?? this.start(tab)
+        if (!process) {
+          this.setStatus(tab, 'idle')
+          return
+        }
         if (!process.sendPrompt(entry.text, entry.images, uuid, entry.context)) {
           this.options.post({ type: 'error', sessionId, message: 'The message could not be sent to claude.' })
           this.setStatus(tab, 'idle')
@@ -1268,6 +1316,7 @@ export class SessionHub {
     const tab = this.tabs.get(sessionId) ?? (ifRunning ? undefined : this.tab(sessionId))
     if (!tab || (ifRunning && !tab.process)) return
     const process = tab.process ?? this.start(tab)
+    if (!process) return
     const answer = await process.request('mcp_status', {}, 30_000)
     if (!answer.response) {
       this.options.post({ type: 'mcpActionResult', ok: false, message: answer.error ?? '' })
@@ -1292,7 +1341,9 @@ export class SessionHub {
   private async mcpReconnect(sessionId: string, name: string): Promise<void> {
     if (!name) return
     const tab = this.tab(sessionId)
-    const answer = await (tab.process ?? this.start(tab)).request('mcp_reconnect', { serverName: name }, 30_000)
+    const process = tab.process ?? this.start(tab)
+    if (!process) return
+    const answer = await process.request('mcp_reconnect', { serverName: name }, 30_000)
     if (!answer.response) {
       this.options.post({ type: 'mcpActionResult', ok: false, message: answer.error ?? '' })
       return
@@ -1306,7 +1357,9 @@ export class SessionHub {
   private async mcpAuthenticate(sessionId: string, name: string): Promise<void> {
     if (!name) return
     const tab = this.tab(sessionId)
-    const answer = await (tab.process ?? this.start(tab)).request('mcp_authenticate', { serverName: name }, 30_000)
+    const process = tab.process ?? this.start(tab)
+    if (!process) return
+    const answer = await process.request('mcp_authenticate', { serverName: name }, 30_000)
     if (!answer.response) {
       this.options.post({ type: 'mcpActionResult', ok: false, message: answer.error ?? '' })
       return
@@ -1415,12 +1468,18 @@ export class SessionHub {
     const id = str(message.id)
     if (!id) return
     const list = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [])
+    const env = this.accounts.variables(this.accounts.current())
+    if (!env) {
+      this.options.post({ type: 'promptImproved', sessionId, id, error: 'The Claude account in use cannot be reached.' })
+      return
+    }
     const result = await improvePrompt(this.executable, this.options.cwd, {
       draft: str(message.draft),
       attachments: list(message.attachments),
       rejected: list(message.rejected),
       instructions: this.settings.value.improveInstructions ?? '',
       settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
+      env,
     })
     this.options.post({ type: 'promptImproved', sessionId, id, ...result })
   }
@@ -1441,6 +1500,7 @@ export class SessionHub {
     }
     const tab = this.tab(sessionId)
     const process = tab.process ?? this.start(tab)
+    if (!process) return
     answer(this.codeAnswer(await process.request('rewind_files', { user_message_id: uuid, dry_run: true }, REWIND_TIMEOUT_MS)))
   }
 
@@ -1470,6 +1530,7 @@ export class SessionHub {
     let stopped = false
     try {
       const process = tab.process ?? this.start(tab)
+      if (!process) return
       if (files) {
         const code = this.codeAnswer(await process.request('rewind_files', { user_message_id: uuid, dry_run: true }, REWIND_TIMEOUT_MS))
         if (code.state !== 'ready') {
@@ -1762,6 +1823,7 @@ export class SessionHub {
     if (!id || !question.trim() || this.asides.has(id)) return
     const tab = this.tab(sessionId)
     const process = tab.process ?? this.start(tab)
+    if (!process) return
     const requestId = randomUUID()
     this.asides.set(id, { tab, requestId })
     const exchanges = (Array.isArray(history) ? (history as Message[]) : [])
@@ -1854,7 +1916,18 @@ export class SessionHub {
 
   // --- The CLI answers ----------------------------------------------------------
 
-  private start(tab: Tab): ClaudeProcess {
+  private start(tab: Tab): ClaudeProcess | undefined {
+    tab.account = this.accounts.current()
+    const accountVariables = this.accounts.variables(tab.account)
+    if (!accountVariables) {
+      // Never the CLI's own sign-in instead: that turn would run, and be billed, on another subscription.
+      this.options.post({
+        type: 'error',
+        sessionId: tab.id,
+        message: 'The Claude account chosen for new conversations cannot be reached. Sign in to it again or pick another one in the accounts screen.',
+      })
+      return undefined
+    }
     this.options.log(`starting claude for ${tab.id}`)
     this.trail.note(tab.id, `started${tab.conversationId ? ' (resume)' : ''}`)
     // The mods run inside the process: a new one loads them anew, and what the old one had standing goes.
@@ -1871,7 +1944,10 @@ export class SessionHub {
       fork: !tab.conversationId && tab.fork?.at ? { from: tab.fork.source, at: tab.fork.at } : undefined,
       settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
       // Copies of the files the agent's tools change, for rewinding the code - as the terminal keeps them.
-      env: fileCheckpointing(this.options.cwd, this.settingSources()) ? { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' } : undefined,
+      env: {
+        ...accountVariables,
+        ...(fileCheckpointing(this.options.cwd, this.settingSources()) ? { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' } : {}),
+      },
       allowBypass: this.flags.allowBypass,
       onEvent: (event) => this.onEvent(tab, event),
       onStderr: (text) => {
@@ -1891,6 +1967,7 @@ export class SessionHub {
       },
     })
     tab.process = process
+    this.options.post({ type: 'account', sessionId: tab.id, accountId: tab.account })
     if (this.settingSources() && !this.flags.settingSources) {
       this.options.log(`this claude does not know ${SETTING_SOURCES_FLAG}: every settings layer is loaded`)
     }
@@ -1971,8 +2048,8 @@ export class SessionHub {
   private async refreshUsage(tab: Tab): Promise<void> {
     const answer = await tab.process?.control('get_usage')
     if (!answer) return
-    // account '' is the CLI's ordinary sign-in: the panel files subscription windows by account.
-    this.options.post({ type: 'usage', account: '', ...parseUsage(answer) })
+    // The panel files subscription windows by account; '' is the CLI's ordinary sign-in.
+    this.options.post({ type: 'usage', account: tab.account ?? '', ...parseUsage(answer) })
   }
 
   /** Today's tokens across every project, read out of the transcripts: the "tok" figure by the input field. */
@@ -1997,6 +2074,12 @@ export class SessionHub {
 
   // --- Sign-in ----------------------------------------------------------------------
 
+  /** New conversations start on another account, or its sign-in changed: the gate and the catalogue follow. */
+  private accountChanged(): void {
+    this.modelsAsked = false
+    void this.sendAuth()
+  }
+
   private async sendAuth(): Promise<void> {
     const auth = await this.authStatus()
     this.options.post({ type: 'auth', ...auth })
@@ -2011,11 +2094,21 @@ export class SessionHub {
    * So every idle conversation is let go here and comes back on the next message, on the same transcript.
    */
   private async signIn(action: 'login' | 'logout'): Promise<void> {
-    if (!this.options.editor) return
+    if (!this.options.editor) {
+      this.options.post({ type: 'authProblem', code: 'no-terminal' })
+      return
+    }
+    // Into the drawer of the account in force: the one whose sign-in the gate is asking for.
+    const variables = this.accounts.variables(this.accounts.current())
+    if (!variables) {
+      this.options.post({ type: 'authProblem', code: 'no-drawer' })
+      return
+    }
     await this.options.editor.runInTerminal(
       action === 'login' ? 'Claude sign-in' : 'Claude sign-out',
       this.executable,
       ['auth', action],
+      variables,
     )
     for (const tab of this.tabs.values()) {
       if (tab.process && tab.status === 'idle') {
@@ -2369,7 +2462,12 @@ export class SessionHub {
       execFile(
         this.executable,
         ['auth', 'status', '--json'],
-        { timeout: 15_000, cwd: this.options.cwd, shell: process.platform === 'win32' },
+        {
+          timeout: 15_000,
+          cwd: this.options.cwd,
+          env: { ...process.env, ...(this.accounts.variables(this.accounts.current()) ?? {}) },
+          shell: process.platform === 'win32',
+        },
         (error, stdout) => {
           const executablePath = this.executable !== 'claude' ? { executablePath: this.executable } : {}
           if (error && (error as NodeJS.ErrnoException).code === 'ENOENT') {

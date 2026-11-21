@@ -40,12 +40,19 @@ export interface CliRun {
  * One run of the CLI with `input` on stdin, for the things it answers by itself (`/config`, a rewrite of
  * a draft, `mcp add`). Never through a shell: every argument goes as it is.
  */
-export const runCli = (executable: string, args: string[], cwd: string, input = '', timeoutMs = 60_000): Promise<CliRun> =>
+export const runCli = (
+  executable: string,
+  args: string[],
+  cwd: string,
+  input = '',
+  timeoutMs = 60_000,
+  env?: Record<string, string>,
+): Promise<CliRun> =>
   new Promise((resolve) => {
     const child = execFile(
       executable,
       args,
-      { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, shell: process.platform === 'win32' },
+      { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, shell: process.platform === 'win32', env: env ? { ...process.env, ...env } : process.env },
       (error, stdout, stderr) => resolve({ ok: !error, stdout: String(stdout), stderr: String(stderr) || (error ? error.message : '') }),
     )
     // A CLI that answers without reading what it was given closes the pipe first: nothing to report.

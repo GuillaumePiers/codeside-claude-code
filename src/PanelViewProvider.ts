@@ -113,13 +113,14 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
         language: () => vscode.env.language,
         dockSide: () => dockSide(),
         snapshot: () => editorSnapshot(),
-        runInTerminal: (name, command, args) =>
+        runInTerminal: (name, command, args, env) =>
           new Promise<void>((resolve) => {
             const terminal = vscode.window.createTerminal({
               name,
               shellPath: command,
               shellArgs: args,
               cwd: vscode.workspace.workspaceFolders?.[0]?.uri,
+              ...(env ? { env } : {}),
             })
             terminal.show()
             const closed = vscode.window.onDidCloseTerminal((which) => {

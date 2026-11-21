@@ -2,11 +2,13 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeClaude, tempDir, waitFor, writeJsonl } from './__fixtures__/fakeClaude'
+import { runCli } from './CliHelp'
 import { slugFor } from './History'
 import { type HubOptions, type SavedTabs, SessionHub } from './SessionHub'
 import type { SettingsData } from './Settings'
 
 type Message = Record<string, unknown>
+const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 
 describe('SessionHub', () => {
   let home: string
@@ -39,6 +41,7 @@ describe('SessionHub', () => {
       cwd: project,
       executable: fakeClaude(),
       version: '9.9.9',
+      accountsDir: path.join(home, 'codeside'),
       // The page receives batches as arrays; tests read them flat.
       post: (message) => {
         if (hub === created) posted.push(...(Array.isArray(message) ? (message as Message[]) : [message as Message]))
@@ -212,6 +215,82 @@ describe('SessionHub', () => {
     side = 'right'
     hub!.dockChanged()
     expect(all('dockAnchor').at(-1)).toEqual({ type: 'dockAnchor', anchor: 'right' })
+  })
+
+  describe('Claude accounts', () => {
+    const savedHome = process.env.FAKE_CLAUDE_HOME
+    afterEach(() => {
+      if (savedHome === undefined) delete process.env.FAKE_CLAUDE_HOME
+      else process.env.FAKE_CLAUDE_HOME = savedHome
+    })
+
+    /** A terminal that runs what it is given at once, as the person would type their way through the sign-in. */
+    const withTerminal = (): HubOptions['editor'] =>
+      ({
+        isDark: () => true,
+        language: () => 'en',
+        monoFamily: () => '',
+        snapshot: () => undefined,
+        saveAll: () => Promise.resolve(),
+        isAway: () => false,
+        runInTerminal: async (_name: string, command: string, args: string[], env?: Record<string, string>) => {
+          await runCli(command, args, project, '', 10_000, env)
+        },
+      }) as unknown as HubOptions['editor']
+
+    const accountsOf = (): Message | undefined => posted.filter((m) => m.type === 'accounts').at(-1)
+
+    it('adds an account in a terminal, and new conversations run on it', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ editor: withTerminal(), accountPollMs: 20 })
+      hub!.handle({ type: 'accountList' })
+      await waitFor(() => (accountsOf()?.capability ? true : undefined))
+      expect(accountsOf()).toMatchObject({ capability: 'supported', current: '', accounts: [{ id: '', isDefault: true, email: 'someone@example.com', health: 'present' }] })
+
+      hub!.handle({ type: 'accountAdd' })
+      await waitFor(() => (accountsOf()?.current ? true : undefined))
+      const listed = accountsOf()!
+      const added = (listed.accounts as Message[])[1]
+      expect(added).toMatchObject({ email: 'second@example.com', plan: 'max' })
+      expect(added.pending).toBeUndefined()
+      expect(listed.current).toBe(added.id)
+      expect(fs.readdirSync(path.join(home, 'codeside', 'accounts'))).toHaveLength(1)
+
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      const init = await waitFor(() => find('agent', (m) => (m.event as Message).subtype === 'init'))
+      expect((init.event as Message).fake_account).toBe('second@example.com')
+      expect(find('account')).toEqual({ type: 'account', sessionId: 't1', accountId: added.id })
+
+      // Back to the CLI's own sign-in: the next new conversation runs on it.
+      hub!.handle({ type: 'accountUse', id: '' })
+      hub!.handle({ type: 'prompt', sessionId: 't2', id: 'p2', text: 'hello' })
+      const second = await waitFor(() => find('agent', (m) => m.sessionId === 't2' && (m.event as Message).subtype === 'init'))
+      expect((second.event as Message).fake_account).toBe('someone@example.com')
+
+      hub!.handle({ type: 'accountRename', id: str(added.id), alias: 'Work' })
+      expect((accountsOf()!.accounts as Message[])[1]).toMatchObject({ alias: 'Work' })
+      hub!.handle({ type: 'accountForget', id: str(added.id) })
+      expect((accountsOf()!.accounts as Message[]).map((a) => a.id)).toEqual([''])
+      expect(fs.readdirSync(path.join(home, 'codeside', 'accounts'))).toEqual([])
+    })
+
+    it('says why an account could not be added, and never runs a turn on a drawer that is gone', async () => {
+      process.env.FAKE_CLAUDE_HOME = home
+      make({ accountPollMs: 20 })
+      hub!.handle({ type: 'accountAdd' })
+      expect(await waitFor(() => find('accountOutcome'))).toEqual({ type: 'accountOutcome', code: 'no-terminal' })
+
+      // A registry naming a drawer that is not there any more.
+      const missing = path.join(home, 'codeside', 'accounts', 's-gone')
+      fs.mkdirSync(path.join(home, 'codeside'), { recursive: true })
+      fs.writeFileSync(
+        path.join(home, 'codeside', 'accounts.json'),
+        JSON.stringify({ version: 1, current: 'acc1', defaultEmail: '', defaultPlan: '', defaultAlias: '', accounts: [{ id: 'acc1', storeDir: missing, email: 'x@y.z', orgUuid: 'o', plan: 'pro', alias: '', addedAt: 1 }] }),
+      )
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      expect(await waitFor(() => find('error', (m) => m.sessionId === 't1'))).toMatchObject({ message: expect.stringContaining('cannot be reached') as string })
+      expect(find('agent')).toBeUndefined()
+    })
   })
 
   it('tells the page when the CLI is missing', async () => {
