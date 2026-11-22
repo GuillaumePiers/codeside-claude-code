@@ -49,6 +49,10 @@
         "title": "%command.sendSelection%"
       },
       {
+        "command": "codeside.sendTerminalSelection",
+        "title": "%command.sendTerminalSelection%"
+      },
+      {
         "command": "codeside.addToChat",
         "title": "%command.addToChat%"
       },
@@ -116,6 +120,13 @@
           "group": "navigation@100"
         }
       ],
+      "terminal/context": [
+        {
+          "command": "codeside.sendTerminalSelection",
+          "when": "terminalTextSelected",
+          "group": "navigation@100"
+        }
+      ],
       "explorer/context": [
         {
           "command": "codeside.addToChat",
@@ -163,6 +174,12 @@
         "key": "ctrl+alt+k",
         "mac": "cmd+alt+k",
         "when": "editorTextFocus"
+      },
+      {
+        "command": "codeside.sendTerminalSelection",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "terminalFocus && terminalTextSelected"
       },
       {
         "command": "codeside.nextTab",

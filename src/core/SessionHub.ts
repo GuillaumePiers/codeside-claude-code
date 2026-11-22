@@ -54,6 +54,7 @@ import { type EditorSnapshot, descriptor, reminder } from './EditorContext'
 import { Settings, type SettingsStore } from './Settings'
 import { kindOfPath } from '../../webview/src/feed/reference'
 import { type Problem, problemsText } from './Problems'
+import { terminalBlock } from './TerminalText'
 import { type RunFacts, type StatusSummary, type TabFacts, statusSummary } from './StatusSummary'
 import {
   ASK_DISMISSED,
@@ -506,6 +507,12 @@ export class SessionHub {
         ? { type: 'selection', path: value, startLine: one.line, startColumn: 1, endLine: Math.max(one.endLine, one.line), endColumn: 1, wholeLines: true }
         : { type: 'picked', kind: 'file', value }
     this.toField([chip, { type: 'fieldText', text: problemsText(problems, this.panelLanguage()) }])
+  }
+
+  /** A terminal's selection, as a code block in the input field. */
+  sendTerminalText(selection: string): void {
+    const text = terminalBlock(selection, this.panelLanguage())
+    if (text) this.toField([{ type: 'fieldText', text }])
   }
 
   /** A path as the input field names it: from the project's root when inside it, in full otherwise. */

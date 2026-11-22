@@ -1,6 +1,7 @@
 {
   "command.showLog": "Codeside : afficher le journal",
   "command.sendSelection": "Envoyer la sélection à Codeside",
+  "command.sendTerminalSelection": "Envoyer la sélection du terminal à Codeside",
   "command.addToChat": "Ajouter à Codeside",
   "command.focusWaiting": "Codeside : afficher l'onglet qui vous attend",
   "command.nextTab": "Codeside : onglet suivant",

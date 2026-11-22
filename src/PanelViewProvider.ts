@@ -5,6 +5,7 @@ import { SessionHub } from './core/SessionHub'
 import type { PanelKeyName } from './core/PanelKeys'
 import type { Problem } from './core/Problems'
 import { StatusBar } from './StatusBar'
+import { terminalSelection } from './TerminalSelection'
 import { TurnDiffs } from './TurnDiffs'
 
 /**
@@ -231,6 +232,14 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     if (uri?.scheme !== 'file' || !Array.isArray(problems)) return
     await vscode.commands.executeCommand(`${PanelViewProvider.viewId}.focus`)
     this.hub?.sendProblems(uri.fsPath, problems)
+  }
+
+  /** "Send Terminal Selection to Codeside": the selected lines of the terminal, as a code block in the field. */
+  async sendTerminalSelection(): Promise<void> {
+    const selection = await terminalSelection()
+    if (!selection?.trim()) return
+    await vscode.commands.executeCommand(`${PanelViewProvider.viewId}.focus`)
+    this.hub?.sendTerminalText(selection)
   }
 
   panelKey(command: PanelKeyName): void {

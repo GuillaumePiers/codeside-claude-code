@@ -20,6 +20,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('codeside.showLog', () => log.show()),
     vscode.commands.registerCommand('codeside.sendSelection', () => provider.sendSelection()),
+    vscode.commands.registerCommand('codeside.sendTerminalSelection', () => provider.sendTerminalSelection()),
     vscode.commands.registerCommand('codeside.addToChat', (uri?: vscode.Uri, uris?: vscode.Uri[]) => provider.addToChat(uri, uris)),
     vscode.commands.registerCommand(FIX_COMMAND, (uri: vscode.Uri, problems: Problem[]) => provider.fixProblems(uri, problems)),
     vscode.languages.registerCodeActionsProvider({ scheme: 'file' }, new ProblemActions(), { providedCodeActionKinds: ProblemActions.kinds }),

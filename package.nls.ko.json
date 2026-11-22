@@ -1,6 +1,7 @@
 {
   "command.showLog": "Codeside: 로그 표시",
   "command.sendSelection": "선택 영역을 Codeside로 보내기",
+  "command.sendTerminalSelection": "터미널 선택 영역을 Codeside로 보내기",
   "command.addToChat": "Codeside에 추가",
   "command.focusWaiting": "Codeside: 기다리고 있는 탭 표시",
   "command.nextTab": "Codeside: 다음 탭",

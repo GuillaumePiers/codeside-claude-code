@@ -1,6 +1,7 @@
 {
   "command.showLog": "Codeside: Показати журнал",
   "command.sendSelection": "Надіслати виділене в Codeside",
+  "command.sendTerminalSelection": "Надіслати виділене в терміналі до Codeside",
   "command.addToChat": "Додати до Codeside",
   "command.focusWaiting": "Codeside: Показати вкладку, що чекає на вас",
   "command.nextTab": "Codeside: Наступна вкладка",

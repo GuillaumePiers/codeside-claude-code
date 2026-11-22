@@ -819,6 +819,14 @@ describe('SessionHub', () => {
     expect(all('fieldText')).toHaveLength(1)
   })
 
+  it('puts a terminal selection in the field as a code block, nothing for an empty one', async () => {
+    make().handle({ type: 'ready' })
+    await waitFor(() => find('activeTab'))
+    hub!.sendTerminalText('  \n')
+    hub!.sendTerminalText('$ ls\na.ts\n')
+    expect(all('fieldText')).toEqual([{ type: 'fieldText', text: '```text\n$ ls\na.ts\n```' }])
+  })
+
   it('refuses a control request it does not know rather than leave the CLI waiting', async () => {
     make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'unknown control' })
     const reply = await waitFor(() => find('agent', (m) => (m.event as Message).type === 'assistant'))
