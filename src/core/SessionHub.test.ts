@@ -888,6 +888,40 @@ describe('SessionHub', () => {
     expect(find('agent', (m) => (m.event as Message).type === 'files_settled')).toBeUndefined()
   })
 
+  it('plays a turn\'s footprint again with its conversation, and forgets it with the conversation', async () => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: project, stdio: 'ignore' })
+    git('init', '-q')
+    fs.writeFileSync(path.join(project, '.gitignore'), '*\n')
+    make({ editor: editorStub() }).handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'BASH-WRITE out/a.txt hello' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    const turn = String(find('promptEcho')!.uuid)
+    expect(find('agent', (m) => (m.event as Message).type === 'files_settled')).toBeUndefined()
+
+    fs.writeFileSync(path.join(project, '.gitignore'), '')
+    posted = []
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: 'BASH-WRITE out/b.txt again' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    const second = String(find('promptEcho')!.uuid)
+    expect(find('agent', (m) => (m.event as Message).type === 'files_settled')).toBeDefined()
+
+    const transcript = path.join(home, 'projects', slugFor(project), 'played.jsonl')
+    writeJsonl(transcript, [
+      { type: 'user', uuid: turn, message: { role: 'user', content: 'first' } },
+      { type: 'assistant', uuid: 'a1', message: { content: [{ type: 'text', text: 'written' }] } },
+      { type: 'user', uuid: second, message: { role: 'user', content: 'second' } },
+      { type: 'assistant', uuid: 'a2', message: { content: [{ type: 'text', text: 'written' }] } },
+    ])
+    posted = []
+    hub!.handle({ type: 'resumeSession', sessionId: 't2', conversationId: 'played', title: 'played' })
+    const replayed = posted.filter((m) => m.type === 'agent' && m.sessionId === 't2').map((m) => m.event as Message)
+    expect(replayed.map((event) => event.type)).toEqual(['user', 'assistant', 'user', 'assistant', 'files_settled'])
+    expect(replayed.at(-1)).toMatchObject({ turn: second, files: [{ path: path.join(project, 'out', 'b.txt'), created: true }] })
+
+    hub!.handle({ type: 'closeSession', sessionId: 't2' })
+    hub!.handle({ type: 'deleteConversation', id: 'played' })
+    await waitFor(() => (fs.existsSync(path.join(home, 'codeside', 'footprints')) && fs.readdirSync(path.join(home, 'codeside', 'footprints')).every((dir) => fs.readdirSync(path.join(home, 'codeside', 'footprints', dir)).length === 0) ? true : undefined))
+  })
+
   it('refuses a control request it does not know rather than leave the CLI waiting', async () => {
     make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'unknown control' })
     const reply = await waitFor(() => find('agent', (m) => (m.event as Message).type === 'assistant'))

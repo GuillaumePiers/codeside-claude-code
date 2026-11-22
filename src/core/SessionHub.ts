@@ -57,6 +57,8 @@ import { type Problem, problemsText } from './Problems'
 import { terminalBlock } from './TerminalText'
 import { type SleepFacts, dueToSleep, sleepMinutes } from './IdleSleep'
 import { type Snapshot, footprint, takeSnapshot } from './TurnFootprint'
+import { Footprints, isPrompt } from './Footprints'
+import { projectKey } from './scenarios/RunStore'
 import { type RunFacts, type StatusSummary, type TabFacts, statusSummary } from './StatusSummary'
 import {
   ASK_DISMISSED,
@@ -337,6 +339,9 @@ export class SessionHub {
   private readonly footprints = new Map<string, { snapshot: Snapshot; turn: string }>()
   /** A tab's events held back while its turn's footprint is measured: the result waits behind it. */
   private readonly held = new Map<string, Record<string, unknown>[]>()
+  /** The footprints of past turns, played again with their conversations (see Footprints.ts). */
+  private readonly footprintStore: Footprints
+  private readonly footprintPrune: NodeJS.Timeout
   /** What the editor sent for the input field before the page said it was ready: given to it once it is. */
   private forField: Record<string, unknown>[] | undefined = []
 
@@ -354,6 +359,9 @@ export class SessionHub {
     this.sleepTimer.unref()
     this.settings = new Settings(options.store)
     const accountsDir = options.accountsDir ?? path.join(os.homedir(), '.codeside')
+    this.footprintStore = new Footprints(path.join(accountsDir, 'footprints', projectKey(options.cwd)))
+    this.footprintPrune = setTimeout(() => this.footprintStore.prune(), 20_000)
+    this.footprintPrune.unref()
     const runs = new RunStore(accountsDir, options.cwd, options.log)
     this.scenarioConversations = new ScenarioConversations(accountsDir, options.cwd, () => runs.conversations())
     this.scenarios = new ScenarioDesk(new ScenarioStore(options.cwd, claudeHome(), options.log), runs, options.cwd, options.post, {
@@ -945,6 +953,7 @@ export class SessionHub {
     if (this.carryOnTimer) clearTimeout(this.carryOnTimer)
     clearTimeout(this.statusTimer)
     clearInterval(this.sleepTimer)
+    clearTimeout(this.footprintPrune)
     this.aiRuns.stopAll()
     for (const tab of this.tabs.values()) tab.process?.kill()
     this.tabs.clear()
@@ -1326,7 +1335,8 @@ export class SessionHub {
       const file = tab.conversationId ? transcriptFile(this.options.cwd, tab.conversationId) : undefined
       if (!file) continue
       const page = readPage(file)
-      const events = tab.fork ? withSeam(page.events, tab.fork) : page.events
+      const played = this.footprintStore.withFootprints(page.events)
+      const events = tab.fork ? withSeam(played, tab.fork) : played
       this.options.post([
         { type: 'conversation', sessionId, conversationId: tab.conversationId },
         ...(tab.model ? [{ type: 'model', sessionId, model: tab.model, applied: true, born: true }] : []),
@@ -1380,7 +1390,7 @@ export class SessionHub {
     const file = transcriptFile(this.options.cwd, fork.source)
     const kept = file ? inheritedUuids(file, fork.at) : new Set<string>()
     const inherited = file ? readPage(file, undefined, Number.MAX_SAFE_INTEGER).events.filter((event) => kept.has(str(event.uuid))) : []
-    const events = [...inherited.slice(-200), seamEvent(fork)]
+    const events = [...this.footprintStore.withFootprints(inherited.slice(-200)), seamEvent(fork)]
     this.options.post([
       ...(tab.model ? [{ type: 'model', sessionId: tab.id, model: tab.model, applied: true, born: true }] : []),
       { type: 'restoreStarted', sessionId: tab.id, from: 0 },
@@ -2253,7 +2263,10 @@ export class SessionHub {
         const events = this.held.get(tab.id) ?? []
         this.held.delete(tab.id)
         if (this.disposed || this.tabs.get(tab.id) !== tab) return
-        if (files.length > 0) this.options.post({ type: 'agent', sessionId: tab.id, event: { type: 'files_settled', turn: print.turn, files } })
+        if (files.length > 0) {
+          this.footprintStore.keep(print.turn, files)
+          this.options.post({ type: 'agent', sessionId: tab.id, event: { type: 'files_settled', turn: print.turn, files } })
+        }
         for (const one of events) this.onEvent(tab, one)
       })
   }
@@ -2652,7 +2665,9 @@ export class SessionHub {
     } else {
       try {
         const files = conversationFiles(this.options.cwd, id)
+        const turns = files[0] ? readPage(files[0], undefined, Number.MAX_SAFE_INTEGER).events.filter(isPrompt).map((event) => str(event.uuid)) : []
         if (files.length > 0) await this.options.editor?.trash(files)
+        this.footprintStore.forget(turns)
       } catch (error) {
         this.options.log(`could not move conversation ${id} to the trash: ${String(error)}`)
         outcome = 'refused'
@@ -2706,7 +2721,8 @@ export class SessionHub {
       return
     }
     this.stats.noteResumed(sessionId, conversationId)
-    const page = readPage(file)
+    const read = readPage(file)
+    const page = { ...read, events: this.footprintStore.withFootprints(read.events) }
     // The conversation goes on with the model it was had with, not the panel's default: its messages
     // were sized for that model's context window.
     if (page.model) {
@@ -2733,7 +2749,7 @@ export class SessionHub {
     this.options.post({
       type: 'historyPage',
       sessionId,
-      entries: page.events,
+      entries: this.footprintStore.withFootprints(page.events),
       ...(page.cursor ? { cursor: page.cursor } : {}),
       ...(before ? { before } : {}),
     })
