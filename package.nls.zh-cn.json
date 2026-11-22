@@ -1,0 +1,12 @@
+{
+  "command.showLog": "Codeside: 显示日志",
+  "command.sendSelection": "将所选内容发送到 Codeside",
+  "command.addToChat": "添加到 Codeside",
+  "command.focusWaiting": "Codeside: 显示在等你的标签页",
+  "command.nextTab": "Codeside: 下一个标签页",
+  "command.previousTab": "Codeside: 上一个标签页",
+  "command.newTab": "Codeside: 新建标签页",
+  "command.closeTab": "Codeside: 关闭标签页",
+  "command.reopenTab": "Codeside: 重新打开已关闭的标签页",
+  "command.queue": "Codeside: 将消息加入队列"
+}

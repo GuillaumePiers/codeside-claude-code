@@ -1,0 +1,12 @@
+{
+  "command.showLog": "Codeside: Mostrar registro",
+  "command.sendSelection": "Enviar selección a Codeside",
+  "command.addToChat": "Añadir a Codeside",
+  "command.focusWaiting": "Codeside: Mostrar la pestaña que te espera",
+  "command.nextTab": "Codeside: Pestaña siguiente",
+  "command.previousTab": "Codeside: Pestaña anterior",
+  "command.newTab": "Codeside: Pestaña nueva",
+  "command.closeTab": "Codeside: Cerrar pestaña",
+  "command.reopenTab": "Codeside: Reabrir pestaña cerrada",
+  "command.queue": "Codeside: Poner mensaje en cola"
+}

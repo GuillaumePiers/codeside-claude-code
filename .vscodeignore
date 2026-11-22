@@ -1,5 +1,6 @@
 **
 !package.json
+!package.nls*.json
 !LICENSE
 !NOTICE.md
 !README.md

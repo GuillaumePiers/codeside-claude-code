@@ -1,0 +1,12 @@
+{
+  "command.showLog": "Codeside: 로그 표시",
+  "command.sendSelection": "선택 영역을 Codeside로 보내기",
+  "command.addToChat": "Codeside에 추가",
+  "command.focusWaiting": "Codeside: 기다리고 있는 탭 표시",
+  "command.nextTab": "Codeside: 다음 탭",
+  "command.previousTab": "Codeside: 이전 탭",
+  "command.newTab": "Codeside: 새 탭",
+  "command.closeTab": "Codeside: 탭 닫기",
+  "command.reopenTab": "Codeside: 닫은 탭 다시 열기",
+  "command.queue": "Codeside: 메시지를 대기열에 넣기"
+}

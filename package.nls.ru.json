@@ -1,0 +1,12 @@
+{
+  "command.showLog": "Codeside: Показать журнал",
+  "command.sendSelection": "Отправить выделение в Codeside",
+  "command.addToChat": "Добавить в Codeside",
+  "command.focusWaiting": "Codeside: Показать вкладку, которая ждёт вас",
+  "command.nextTab": "Codeside: Следующая вкладка",
+  "command.previousTab": "Codeside: Предыдущая вкладка",
+  "command.newTab": "Codeside: Новая вкладка",
+  "command.closeTab": "Codeside: Закрыть вкладку",
+  "command.reopenTab": "Codeside: Открыть закрытую вкладку",
+  "command.queue": "Codeside: Поставить сообщение в очередь"
+}

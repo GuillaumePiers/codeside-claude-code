@@ -1,0 +1,12 @@
+{
+  "command.showLog": "Codeside: Show Log",
+  "command.sendSelection": "Send Selection to Codeside",
+  "command.addToChat": "Add to Codeside",
+  "command.focusWaiting": "Codeside: Show the Tab Waiting for You",
+  "command.nextTab": "Codeside: Next Tab",
+  "command.previousTab": "Codeside: Previous Tab",
+  "command.newTab": "Codeside: New Tab",
+  "command.closeTab": "Codeside: Close Tab",
+  "command.reopenTab": "Codeside: Reopen Closed Tab",
+  "command.queue": "Codeside: Queue Message"
+}

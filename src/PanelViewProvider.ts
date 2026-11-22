@@ -216,6 +216,15 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     if (focus) this.hub?.showTab(focus)
   }
 
+  /** "Add to Codeside" on the explorer's selection or an editor's tab: each file or folder as a chip. */
+  async addToChat(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<void> {
+    const active = vscode.window.activeTextEditor?.document.uri
+    const picked = (uris?.length ? uris : uri ? [uri] : active ? [active] : []).filter((one) => one.scheme === 'file')
+    if (picked.length === 0) return
+    await vscode.commands.executeCommand(`${PanelViewProvider.viewId}.focus`)
+    this.hub?.addPaths(picked.map((one) => one.fsPath))
+  }
+
   panelKey(command: PanelKeyName): void {
     this.hub?.panelKey(command)
   }

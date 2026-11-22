@@ -42,39 +42,43 @@
     "commands": [
       {
         "command": "codeside.showLog",
-        "title": "Codeside: Show Log"
+        "title": "%command.showLog%"
       },
       {
         "command": "codeside.sendSelection",
-        "title": "Send Selection to Codeside"
+        "title": "%command.sendSelection%"
+      },
+      {
+        "command": "codeside.addToChat",
+        "title": "%command.addToChat%"
       },
       {
         "command": "codeside.focusWaiting",
-        "title": "Codeside: Show the Tab Waiting for You"
+        "title": "%command.focusWaiting%"
       },
       {
         "command": "codeside.nextTab",
-        "title": "Codeside: Next Tab"
+        "title": "%command.nextTab%"
       },
       {
         "command": "codeside.previousTab",
-        "title": "Codeside: Previous Tab"
+        "title": "%command.previousTab%"
       },
       {
         "command": "codeside.newTab",
-        "title": "Codeside: New Tab"
+        "title": "%command.newTab%"
       },
       {
         "command": "codeside.closeTab",
-        "title": "Codeside: Close Tab"
+        "title": "%command.closeTab%"
       },
       {
         "command": "codeside.reopenTab",
-        "title": "Codeside: Reopen Closed Tab"
+        "title": "%command.reopenTab%"
       },
       {
         "command": "codeside.queue",
-        "title": "Codeside: Queue Message"
+        "title": "%command.queue%"
       }
     ],
     "configuration": {
@@ -109,6 +113,20 @@
         {
           "command": "codeside.sendSelection",
           "when": "editorHasSelection",
+          "group": "navigation@100"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "codeside.addToChat",
+          "when": "resourceScheme == file",
+          "group": "navigation@100"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "codeside.addToChat",
+          "when": "resourceScheme == file",
           "group": "navigation@100"
         }
       ],

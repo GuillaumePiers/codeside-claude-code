@@ -1,0 +1,12 @@
+{
+  "command.showLog": "Codeside: ログを表示",
+  "command.sendSelection": "選択範囲を Codeside に送る",
+  "command.addToChat": "Codeside に追加",
+  "command.focusWaiting": "Codeside: あなたを待っているタブを表示",
+  "command.nextTab": "Codeside: 次のタブ",
+  "command.previousTab": "Codeside: 前のタブ",
+  "command.newTab": "Codeside: 新しいタブ",
+  "command.closeTab": "Codeside: タブを閉じる",
+  "command.reopenTab": "Codeside: 閉じたタブを開き直す",
+  "command.queue": "Codeside: メッセージをキューに入れる"
+}

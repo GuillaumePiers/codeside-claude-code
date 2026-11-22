@@ -52,6 +52,7 @@ import { StatsLedger } from './stats/StatsLedger'
 import { TranscriptTokens, millions } from './stats/TranscriptTokens'
 import { type EditorSnapshot, descriptor, reminder } from './EditorContext'
 import { Settings, type SettingsStore } from './Settings'
+import { kindOfPath } from '../../webview/src/feed/reference'
 import { type RunFacts, type StatusSummary, type TabFacts, statusSummary } from './StatusSummary'
 import {
   ASK_DISMISSED,
@@ -323,6 +324,8 @@ export class SessionHub {
   private statusQueued = false
   private statusTimer?: NodeJS.Timeout
   private readonly options: HubOptions
+  /** What the editor sent for the input field before the page said it was ready: given to it once it is. */
+  private forField: Record<string, unknown>[] | undefined = []
 
   constructor(given: HubOptions) {
     // Everything the page is told may change the status bar: it is worked out again after each message.
@@ -469,7 +472,30 @@ export class SessionHub {
 
   /** "Send to Codeside" from the editor: a reference to the selection goes into the input field. */
   sendSelection(selection: Record<string, unknown>): void {
-    this.options.post({ type: 'selection', ...selection })
+    this.toField([{ type: 'selection', ...selection }])
+  }
+
+  /**
+   * Files and folders from the explorer or an editor's tab, as chips in the input field - the answer the page
+   * knows from the IDE's file picker. Named from the project's root when inside it, in full otherwise.
+   */
+  addPaths(paths: string[]): void {
+    const picked = paths.flatMap((given) => {
+      const full = path.resolve(this.options.cwd, given)
+      const inside = path.relative(this.options.cwd, full)
+      const value = inside && !inside.startsWith('..') && !path.isAbsolute(inside) ? inside : full
+      try {
+        return [{ type: 'picked', kind: fs.statSync(full).isDirectory() ? 'dir' : kindOfPath(value), value }]
+      } catch {
+        return []
+      }
+    })
+    if (picked.length > 0) this.toField(picked)
+  }
+
+  private toField(messages: Record<string, unknown>[]): void {
+    if (this.forField) this.forField.push(...messages)
+    else this.options.post(messages.length === 1 ? messages[0] : messages)
   }
 
   /** The editor's theme changed: the panel follows it unless a theme was chosen in its settings. */
@@ -914,6 +940,9 @@ export class SessionHub {
       ...[...this.tabs.values()].map((tab) => ({ type: 'sessionTitle', sessionId: tab.id, title: tab.title })),
     ])
     this.replayTabs()
+    const waiting = this.forField ?? []
+    this.forField = undefined
+    if (waiting.length > 0) this.options.post(waiting)
     for (const tab of this.tabs.values()) for (const event of this.modStates.of(tab.id)) this.options.post({ type: 'agent', sessionId: tab.id, event })
     if (Object.keys(this.addedCommands.all()).length > 0) this.sendAddedCommands()
     this.dockChanged()

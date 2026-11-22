@@ -774,6 +774,31 @@ describe('SessionHub', () => {
     expect(all('activeTab')).toEqual([{ type: 'activeTab', sessionId: 't1' }])
   })
 
+  it('puts files, folders and selections from the editor in the field, kept until the page is ready', async () => {
+    fs.mkdirSync(path.join(project, 'docs'), { recursive: true })
+    fs.writeFileSync(path.join(project, 'a.ts'), '')
+    fs.writeFileSync(path.join(project, 'shot.PNG'), '')
+    make()
+    hub!.addPaths(['a.ts', 'docs', 'shot.PNG', 'gone.ts'].map((name) => path.join(project, name)))
+    hub!.sendSelection({ path: 'a.ts', startLine: 1, startColumn: 1, endLine: 2, endColumn: 1, wholeLines: true })
+    expect(find('picked')).toBeUndefined()
+
+    hub!.handle({ type: 'ready' })
+    await waitFor(() => find('selection'))
+    expect(all('picked')).toEqual([
+      { type: 'picked', kind: 'file', value: 'a.ts' },
+      { type: 'picked', kind: 'dir', value: 'docs' },
+      { type: 'picked', kind: 'img', value: 'shot.PNG' },
+    ])
+    expect(posted.indexOf(find('activeTab')!)).toBeLessThan(posted.indexOf(find('picked')!))
+
+    posted = []
+    const outside = path.join(home, 'notes.md')
+    fs.writeFileSync(outside, '')
+    hub!.addPaths([outside])
+    expect(all('picked')).toEqual([{ type: 'picked', kind: 'file', value: outside }])
+  })
+
   it('refuses a control request it does not know rather than leave the CLI waiting', async () => {
     make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'unknown control' })
     const reply = await waitFor(() => find('agent', (m) => (m.event as Message).type === 'assistant'))
