@@ -827,6 +827,39 @@ describe('SessionHub', () => {
     expect(all('fieldText')).toEqual([{ type: 'fieldText', text: '```text\n$ ls\na.ts\n```' }])
   })
 
+  it('lets an idle tab\'s process go after the delay, and resumes the conversation on the next message', async () => {
+    const argsFile = path.join(home, 'args.jsonl')
+    process.env.FAKE_CLAUDE_ARGS = argsFile
+    let minutes: unknown = 30
+    try {
+      make({ editor: { ...editorStub(), idleSleepMinutes: () => minutes } })
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      await waitFor(() => find('status', (m) => m.sessionId === 't1' && m.state === 'idle'))
+      const later = Date.now() + 30 * 60_000
+      hub!.sleepIdle(later)
+      expect(find('processReplaced')).toBeUndefined()
+
+      writeJsonl(path.join(home, 'projects', slugFor(project), 'fake-session-1.jsonl'), [{ type: 'user', uuid: 'u1', message: { content: 'hello' } }])
+      minutes = 0
+      hub!.sleepIdle(later)
+      expect(find('processReplaced')).toBeUndefined()
+      minutes = 30
+      hub!.sleepIdle(Date.now() + 29 * 60_000)
+      expect(find('processReplaced')).toBeUndefined()
+      hub!.sleepIdle(later)
+      expect(find('processReplaced')).toEqual({ type: 'processReplaced', sessionId: 't1' })
+
+      posted = []
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: 'again' })
+      await waitFor(() => find('status', (m) => m.sessionId === 't1' && m.state === 'idle'))
+      const launches = fs.readFileSync(argsFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as string[]).filter((args) => args[0] === '--print' && !args.includes('--safe-mode'))
+      expect(launches).toHaveLength(2)
+      expect(launches.at(-1)).toEqual(expect.arrayContaining(['--resume', 'fake-session-1']))
+    } finally {
+      delete process.env.FAKE_CLAUDE_ARGS
+    }
+  })
+
   it('refuses a control request it does not know rather than leave the CLI waiting', async () => {
     make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'unknown control' })
     const reply = await waitFor(() => find('agent', (m) => (m.event as Message).type === 'assistant'))

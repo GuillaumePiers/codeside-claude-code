@@ -55,6 +55,7 @@ import { Settings, type SettingsStore } from './Settings'
 import { kindOfPath } from '../../webview/src/feed/reference'
 import { type Problem, problemsText } from './Problems'
 import { terminalBlock } from './TerminalText'
+import { type SleepFacts, dueToSleep, sleepMinutes } from './IdleSleep'
 import { type RunFacts, type StatusSummary, type TabFacts, statusSummary } from './StatusSummary'
 import {
   ASK_DISMISSED,
@@ -152,6 +153,8 @@ export interface HubOptions {
     openDiff?: (filePath: string, before: string, exists: boolean) => void
     /** The line in VSCode's status bar, said when it changes; undefined hides it (see StatusSummary.ts). */
     statusSummary?: (summary: StatusSummary | undefined) => void
+    /** `codeside.idleSleepMinutes`: how long an idle tab keeps its process; 0 for always (see IdleSleep.ts). */
+    idleSleepMinutes?: () => unknown
     openExternal: (url: string) => void
     clipboardWrite: (text: string) => void
     /** Whether the person is not looking at the panel: VSCode's window is not in front or the panel is hidden. */
@@ -326,6 +329,9 @@ export class SessionHub {
   private statusQueued = false
   private statusTimer?: NodeJS.Timeout
   private readonly options: HubOptions
+  /** The last thing heard or done in each tab, for letting idle processes go. */
+  private readonly lastActive = new Map<string, number>()
+  private readonly sleepTimer: NodeJS.Timeout
   /** What the editor sent for the input field before the page said it was ready: given to it once it is. */
   private forField: Record<string, unknown>[] | undefined = []
 
@@ -339,6 +345,8 @@ export class SessionHub {
       },
     }
     this.options = options
+    this.sleepTimer = setInterval(() => this.sleepIdle(), 60_000)
+    this.sleepTimer.unref()
     this.settings = new Settings(options.store)
     const accountsDir = options.accountsDir ?? path.join(os.homedir(), '.codeside')
     const runs = new RunStore(accountsDir, options.cwd, options.log)
@@ -931,6 +939,7 @@ export class SessionHub {
     this.moving.clear()
     if (this.carryOnTimer) clearTimeout(this.carryOnTimer)
     clearTimeout(this.statusTimer)
+    clearInterval(this.sleepTimer)
     this.aiRuns.stopAll()
     for (const tab of this.tabs.values()) tab.process?.kill()
     this.tabs.clear()
@@ -2160,6 +2169,7 @@ export class SessionHub {
       return undefined
     }
     this.options.log(`starting claude for ${tab.id}`)
+    this.lastActive.set(tab.id, Date.now())
     this.trail.note(tab.id, `started${tab.conversationId ? ' (resume)' : ''}`)
     // The mods run inside the process: a new one loads them anew, and what the old one had standing goes.
     this.letModsGo(tab)
@@ -2208,6 +2218,7 @@ export class SessionHub {
   }
 
   private onEvent(tab: Tab, event: Record<string, unknown>): void {
+    this.lastActive.set(tab.id, Date.now())
     // The control channel is between us and the CLI; the page never sees it as such.
     if (event.type === 'control_request') {
       this.onPermission(tab, event)
@@ -2427,6 +2438,35 @@ export class SessionHub {
       this.scheduleCarryOns()
     }, Math.max(0, Math.min(next - Date.now(), 60_000)))
     this.carryOnTimer.unref()
+  }
+
+  /** The minute's check: the processes of tabs left alone long enough are let go (see IdleSleep.ts). */
+  sleepIdle(now = Date.now()): void {
+    if (this.disposed) return
+    const minutes = sleepMinutes(this.options.editor?.idleSleepMinutes?.())
+    if (minutes === 0) return
+    const waiting = new Map<string, number>()
+    for (const pending of [this.permissions, this.plans, this.asks]) {
+      for (const { tab } of pending.values()) waiting.set(tab.id, (waiting.get(tab.id) ?? 0) + 1)
+    }
+    for (const tab of this.tabs.values()) {
+      const helpers = this.helpers.get(tab.id)
+      const facts: SleepFacts = {
+        idleProcess: tab.process !== undefined && tab.status === 'idle',
+        resumable: tab.conversationId !== undefined && transcriptFile(this.options.cwd, tab.conversationId) !== undefined,
+        waiting: waiting.get(tab.id) ?? 0,
+        queued: this.queue.of(tab.id).length,
+        owed: this.carryOns.of(tab.id) !== undefined,
+        helpers: helpers !== undefined && helpersAtWork(helpers.pending.size, helpers.heard, now),
+        moving: this.moving.has(tab.id) || this.renewing.has(tab.id) || this.restartPending.has(tab.id),
+        mods: this.modStates.of(tab.id).length > 0,
+        lastActive: this.lastActive.get(tab.id) ?? now,
+      }
+      if (!dueToSleep(facts, now, minutes)) continue
+      this.options.log(`claude asleep for ${tab.id} after ${minutes} min idle`)
+      this.trail.note(tab.id, 'asleep')
+      this.dropProcess(tab)
+    }
   }
 
   /** A tab put on screen from outside the panel - the status bar's click. */
@@ -2817,6 +2857,7 @@ export class SessionHub {
   }
 
   private setStatus(tab: Tab, status: Tab['status']): void {
+    this.lastActive.set(tab.id, Date.now())
     if (tab.status === status) return
     tab.status = status
     this.stats.noteStatus(tab.id, status === 'running')

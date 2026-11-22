@@ -158,6 +158,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
         openFile: (filePath, line, column) => void this.openFile(filePath, line, column),
         openDiff: (filePath, before, exists) => void this.diffs.open(filePath, before, exists),
         statusSummary: (summary) => this.statusBar.show(summary),
+        idleSleepMinutes: () => vscode.workspace.getConfiguration('codeside').get<unknown>('idleSleepMinutes'),
         openExternal: (url) => void vscode.env.openExternal(vscode.Uri.parse(url)),
         clipboardWrite: (text) => void vscode.env.clipboard.writeText(text),
         clipboardRead: () => Promise.resolve(vscode.env.clipboard.readText()),

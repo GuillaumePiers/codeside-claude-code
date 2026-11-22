@@ -109,6 +109,12 @@
           "type": "boolean",
           "default": true,
           "description": "Show in the status bar what the Codeside tabs are doing: someone waited on, a usage limit, work going on."
+        },
+        "codeside.idleSleepMinutes": {
+          "type": "number",
+          "default": 30,
+          "minimum": 0,
+          "description": "Minutes after which a tab left alone lets its Claude Code process go; the next message starts it again on the same conversation. 0 keeps every process."
         }
       }
     },
