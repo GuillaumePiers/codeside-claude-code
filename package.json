@@ -2,7 +2,7 @@
   "name": "codeside",
   "displayName": "Codeside",
   "description": "A chat GUI for Claude Code. Independent modified version of Amazing Claude Code GUI by Maksim Zolotoi, not the original.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "GuillaumePierson",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
@@ -42,35 +42,47 @@
     "commands": [
       {
         "command": "codeside.showLog",
-        "title": "Codeside: Show Log"
+        "title": "%command.showLog%"
       },
       {
         "command": "codeside.sendSelection",
-        "title": "Send Selection to Codeside"
+        "title": "%command.sendSelection%"
+      },
+      {
+        "command": "codeside.sendTerminalSelection",
+        "title": "%command.sendTerminalSelection%"
+      },
+      {
+        "command": "codeside.addToChat",
+        "title": "%command.addToChat%"
+      },
+      {
+        "command": "codeside.focusWaiting",
+        "title": "%command.focusWaiting%"
       },
       {
         "command": "codeside.nextTab",
-        "title": "Codeside: Next Tab"
+        "title": "%command.nextTab%"
       },
       {
         "command": "codeside.previousTab",
-        "title": "Codeside: Previous Tab"
+        "title": "%command.previousTab%"
       },
       {
         "command": "codeside.newTab",
-        "title": "Codeside: New Tab"
+        "title": "%command.newTab%"
       },
       {
         "command": "codeside.closeTab",
-        "title": "Codeside: Close Tab"
+        "title": "%command.closeTab%"
       },
       {
         "command": "codeside.reopenTab",
-        "title": "Codeside: Reopen Closed Tab"
+        "title": "%command.reopenTab%"
       },
       {
         "command": "codeside.queue",
-        "title": "Codeside: Queue Message"
+        "title": "%command.queue%"
       }
     ],
     "configuration": {
@@ -92,6 +104,17 @@
           ],
           "default": "auto",
           "description": "Where the Codeside panel stands, so it draws its edge on the editor's side. VSCode does not tell a view where it was moved."
+        },
+        "codeside.statusBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show in the status bar what the Codeside tabs are doing: someone waited on, a usage limit, work going on."
+        },
+        "codeside.idleSleepMinutes": {
+          "type": "number",
+          "default": 30,
+          "minimum": 0,
+          "description": "Minutes after which a tab left alone lets its Claude Code process go; the next message starts it again on the same conversation. 0 keeps every process."
         }
       }
     },
@@ -100,6 +123,27 @@
         {
           "command": "codeside.sendSelection",
           "when": "editorHasSelection",
+          "group": "navigation@100"
+        }
+      ],
+      "terminal/context": [
+        {
+          "command": "codeside.sendTerminalSelection",
+          "when": "terminalTextSelected",
+          "group": "navigation@100"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "codeside.addToChat",
+          "when": "resourceScheme == file",
+          "group": "navigation@100"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "codeside.addToChat",
+          "when": "resourceScheme == file",
           "group": "navigation@100"
         }
       ],
@@ -136,6 +180,12 @@
         "key": "ctrl+alt+k",
         "mac": "cmd+alt+k",
         "when": "editorTextFocus"
+      },
+      {
+        "command": "codeside.sendTerminalSelection",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "terminalFocus && terminalTextSelected"
       },
       {
         "command": "codeside.nextTab",

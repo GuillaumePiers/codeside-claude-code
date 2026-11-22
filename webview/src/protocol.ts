@@ -1798,6 +1798,11 @@ type ShellMessageBody =
       wholeLines: boolean
     }
   /**
+   * Codeside: text for the input field of the tab on screen, added after what is already there - the problems
+   * VSCode reports in a file ("Fix with Codeside"), to be read and sent by the person.
+   */
+  | { type: 'fieldText'; text: string }
+  /**
    * A conversation's process died on its own, not at our request. The panel is obliged to close
    * everything that was "running" at that moment - otherwise it hangs like that forever.
    */
@@ -2424,6 +2429,11 @@ export type WebviewMessage =
    * `changesReverted`.
    */
   | { type: 'revertChanges'; sessionId: string; id: string; files: { path: string; edits: FileEdit[] }[]; restore?: boolean }
+  /**
+   * Codeside: a file of the list of changed files, opened in the IDE's own diff - the file as it read before the
+   * turn (worked out from its edits, as a revert would) beside the file as it is now.
+   */
+  | { type: 'openDiff'; path: string; edits: FileEdit[] }
   | { type: 'stop'; sessionId: string }
   /** The ordinary Stop went unconfirmed - the user asked outright to kill the process. */
   | { type: 'kill'; sessionId: string }

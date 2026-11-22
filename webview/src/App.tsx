@@ -200,6 +200,7 @@ import type {
   ShellMessage,
   UsageStatsConsent,
   PanelKeyCommand,
+  FileEdit,
 } from './protocol'
 import { keyText, reachesPastMenu, type PanelKeys } from './panelKeys'
 import {
@@ -232,6 +233,7 @@ import { SearchCapsule, type CapsuleNote } from './components/SearchCapsule'
 import {
   KnownFilesContext,
   MissingFilesContext,
+  OpenDiffContext,
   OpenFileContext,
   OpenPictureContext,
   type OpenFileRequest,
@@ -3581,6 +3583,11 @@ export const App = () => {
             addToDraft({ kind: 'chip', chip: referenceChip(message) })
             setFocusToken((current) => current + 1)
             break
+
+          case 'fieldText':
+            addToDraft({ kind: 'text', value: message.text })
+            setFocusToken((current) => current + 1)
+            break
         }
       }),
     [],
@@ -4013,6 +4020,8 @@ export const App = () => {
     })
     send({ type: 'openFile', ...request })
   }, [])
+
+  const openDiff = useCallback((path: string, edits: FileEdit[]) => send({ type: 'openDiff', path, edits }), [])
 
   /**
    * What the fleet's agents said, for the lines that show them (see useAgentTranscript).
@@ -6564,6 +6573,7 @@ export const App = () => {
   return (
     <LocaleProvider locale={locale}>
     <OpenFileContext.Provider value={openFile}>
+    <OpenDiffContext.Provider value={openDiff}>
     <OpenPictureContext.Provider value={openPicture}>
     <KnownFilesContext.Provider value={known}>
     <MissingFilesContext.Provider value={missingFiles}>
@@ -7543,6 +7553,7 @@ export const App = () => {
     </MissingFilesContext.Provider>
     </KnownFilesContext.Provider>
     </OpenPictureContext.Provider>
+    </OpenDiffContext.Provider>
     </OpenFileContext.Provider>
     </LocaleProvider>
   )

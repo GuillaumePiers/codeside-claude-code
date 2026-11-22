@@ -1357,6 +1357,7 @@ export const ko: Dict = {
       fewer: '접기',
       files: (n) => `파일 ${n}개`,
       revert: '이 파일 되돌리기',
+      diff: '이 턴 이전과 비교',
       revertAll: '모두 되돌리기',
       reverting: '되돌리는 중…',
       restore: '변경 다시 적용',

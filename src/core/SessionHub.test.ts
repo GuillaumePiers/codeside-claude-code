@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -5,7 +6,10 @@ import { fakeClaude, tempDir, waitFor, writeJsonl } from './__fixtures__/fakeCla
 import { runCli } from './CliHelp'
 import { slugFor } from './History'
 import { RunStore } from './scenarios/RunStore'
+import type { Scenario } from '../../webview/src/protocol'
+import { projectKey } from './scenarios/RunStore'
 import { type HubOptions, type SavedTabs, SessionHub } from './SessionHub'
+import type { StatusSummary } from './StatusSummary'
 import type { SettingsData } from './Settings'
 
 type Message = Record<string, unknown>
@@ -453,7 +457,7 @@ describe('SessionHub', () => {
   it('keeps the scenarios on their shelves and answers the screen', () => {
     make()
     hub!.handle({ type: 'scenarios' })
-    expect(find('scenarios')).toEqual({ type: 'scenarios', scenarios: [], runs: [], schedules: [], canShare: true })
+    expect(find('scenarios')).toEqual({ type: 'scenarios', scenarios: [], runs: [], schedules: [], schedulesUnread: false, canShare: true })
 
     hub!.handle({ type: 'scenarioSave', scope: 'project', scenario: { name: 'Round', stages: [], inputs: [] } })
     const saved = find('scenarioSaved')!.scenario as Message
@@ -571,6 +575,94 @@ describe('SessionHub', () => {
     expect(await waitFor(() => find('scenarioOutcome'))).toEqual({ type: 'scenarioOutcome', ok: false, code: 'runNotResumable' })
   })
 
+  it('writes a scenario from a description as a draft, says why when it cannot, and drops a cancelled one', async () => {
+    const skill = path.join(project, '.claude', 'skills', 'fake-skill')
+    fs.mkdirSync(skill, { recursive: true })
+    fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\ndescription: A skill\ndisable-model-invocation: true\n---\nBody')
+    make()
+    hub!.handle({ type: 'scenarioDraft', id: 'd1', description: 'review the code' })
+    const drafted = await waitFor(() => find('scenarioDrafted', (m) => m.id === 'd1'), 10_000)
+    const scenario = drafted.scenario as Scenario
+    expect(scenario.name).toContain('review the code')
+    expect(scenario.name).toContain('/skills)')
+    expect(scenario).toMatchObject({ id: '', scope: 'project', head: { onQuestion: 'head', retries: 5 } })
+    expect(scenario.stages).toHaveLength(1)
+    expect(scenario.stages[0].cards[0].prompt).toBe('Work on {{ticket}} with [[plan]].')
+    expect(fs.existsSync(path.join(project, '.claude', 'scenarios'))).toBe(false)
+
+    hub!.handle({ type: 'scenarioDraft', id: 'd2', description: 'refuse please' })
+    expect(await waitFor(() => find('scenarioDrafted', (m) => m.id === 'd2'), 10_000)).toEqual({ type: 'scenarioDrafted', id: 'd2', error: 'Not logged in' })
+
+    hub!.handle({ type: 'scenarioDraft', id: 'd3', description: 'hang forever' })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    hub!.handle({ type: 'scenarioDraftCancel', id: 'd3' })
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(find('scenarioDrafted', (m) => m.id === 'd3')).toBeUndefined()
+  }, 30_000)
+
+  it('starts a scheduled scenario once when its hour comes, and drops a single hour that ran', async () => {
+    make({ scenarioClockMs: 100 })
+    hub!.handle({
+      type: 'scenarioSave',
+      scope: 'project',
+      scenario: { name: 'Morning', inputs: [], stages: [{ id: 'a', title: 'A', repeat: 1, untilDone: false, cards: [{ id: 'c', title: 'Card', prompt: 'look around', slots: [], dod: '', after: '', model: '', effort: '', permissionMode: '' }] }] },
+    })
+    const saved = find('scenarioSaved')!.scenario as Message
+    hub!.handle({ type: 'scenarioSchedule', scenarioId: str(saved.id), scope: 'project', scheduleId: '', at: 0, repeat: 'once', weekday: 1, inputs: {} })
+    const listed = await waitFor(() => find('scenarios', (m) => (m.schedules as unknown[]).length === 1))
+    const [hour] = listed.schedules as { id: string; nextAt: number }[]
+    expect(hour.nextAt).toBeGreaterThan(Date.now())
+
+    const file = path.join(home, 'codeside', 'scenario-schedules', projectKey(project), 'schedules.json')
+    const stored = JSON.parse(fs.readFileSync(file, 'utf8')) as { nextAt: number }[]
+    stored[0].nextAt = Date.now() - 1_000
+    fs.writeFileSync(file, JSON.stringify(stored))
+
+    const started = await waitFor(() => find('scenarioStarted'), 10_000)
+    expect(started.scheduled).toBe(true)
+    const run = await waitFor(() => find('scenarioRun', (m) => (m.run as Message).state === 'done'), 20_000)
+    expect((run.run as Message).runFrom).toBe(hour.id)
+    expect(all('scenarioStarted')).toHaveLength(1)
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual([])
+  }, 40_000)
+
+  it('runs queued scenarios one after another, stops on a failure and says so in the corner', async () => {
+    const said: string[] = []
+    const editor = { notify: (text: string) => said.push(text) } as unknown as HubOptions['editor']
+    make({ editor })
+    const save = (name: string, prompt: string): { id: string; scope: string } => {
+      posted.length = 0
+      hub!.handle({
+        type: 'scenarioSave',
+        scope: 'project',
+        scenario: { name, inputs: [], stages: [{ id: 'a', title: 'A', repeat: 1, untilDone: false, cards: [{ id: 'c', title: 'Card', prompt, slots: [], dod: '', after: '', model: '', effort: '', permissionMode: '' }] }] },
+      })
+      const saved = find('scenarioSaved')!.scenario as Message
+      return { id: str(saved.id), scope: str(saved.scope) }
+    }
+    const first = save('First', 'look around')
+    const failing = save('Failing', 'CANNOT do it')
+    const last = save('Last', 'look again')
+    posted.length = 0
+    for (const one of [first, failing, last]) hub!.handle({ type: 'scenarioQueue', ...one, inputs: {}, afterSuccess: true })
+
+    const queueOf = (m: Message) => m.queue as { waiting: { scenarioName: string }[]; held: boolean; heldName: string; runName: string }
+    const held = await waitFor(() => find('scenarioQueue', (m) => queueOf(m).held), 30_000)
+    expect(queueOf(held)).toMatchObject({ heldName: 'Failing', waiting: [{ scenarioName: 'Last' }] })
+    const started = all('scenarioStarted')
+    expect(started).toHaveLength(2)
+    expect(started.every((m) => m.scheduled === true)).toBe(true)
+    expect(said.some((line) => line.startsWith('First') && line.endsWith(': finished'))).toBe(true)
+    expect(said).toContain('Scenario queue: Stopped: Failing did not finish. Nothing after it will start.')
+
+    hub!.handle({ type: 'scenarioQueueGoOn' })
+    await waitFor(() => all('scenarioStarted').length === 3 || undefined, 10_000)
+    await waitFor(() => find('scenarioQueue', (m) => queueOf(m).waiting.length === 0 && queueOf(m).runName === 'Last'), 10_000)
+
+    hub!.handle({ type: 'scenarioQueue', id: 'gone', scope: 'project', inputs: {}, afterSuccess: true })
+    expect(find('scenarioOutcome')).toEqual({ type: 'scenarioOutcome', ok: false, code: 'scenarioGone' })
+  }, 60_000)
+
   it("passes the person's words to a run's main thread, and says when the run is over", async () => {
     make()
     hub!.handle({
@@ -663,6 +755,171 @@ describe('SessionHub', () => {
     expect(find('permissionResolved')).toEqual({ type: 'permissionResolved', sessionId: 't1', id: 'perm-1', decision: 'deny' })
     const reply = await waitFor(() => find('agent', (m) => (m.event as Message).type === 'assistant'))
     expect((reply.event as { message: { content: { text: string }[] } }).message.content[0].text).toBe('permission: deny (The user declined.)')
+  })
+
+  it('tells the status bar what the tabs do, and puts a tab on screen from it', async () => {
+    const said: (StatusSummary | undefined)[] = []
+    make({ editor: { ...editorStub(), statusSummary: (summary) => said.push(summary) } })
+    hub!.handle({ type: 'newSession', sessionId: 't1', kind: 'main', title: 'Fix' })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'ask permission' })
+    await waitFor(() => find('permission'))
+    await waitFor(() => (said.at(-1)?.kind === 'waiting' ? true : undefined))
+    expect(said.at(-1)).toMatchObject({ text: '$(bell) Claude: 1 waiting for you', focus: 't1' })
+    expect(said.map((summary) => summary?.kind)).toContain('running')
+    hub!.handle({ type: 'permissionDecision', id: 'perm-1', decision: 'deny' })
+    await waitFor(() => (said.length > 0 && said.at(-1) === undefined ? true : undefined))
+
+    posted = []
+    hub!.showTab('t1')
+    hub!.showTab('none')
+    expect(all('activeTab')).toEqual([{ type: 'activeTab', sessionId: 't1' }])
+  })
+
+  it('puts files, folders and selections from the editor in the field, kept until the page is ready', async () => {
+    fs.mkdirSync(path.join(project, 'docs'), { recursive: true })
+    fs.writeFileSync(path.join(project, 'a.ts'), '')
+    fs.writeFileSync(path.join(project, 'shot.PNG'), '')
+    make()
+    hub!.addPaths(['a.ts', 'docs', 'shot.PNG', 'gone.ts'].map((name) => path.join(project, name)))
+    hub!.sendSelection({ path: 'a.ts', startLine: 1, startColumn: 1, endLine: 2, endColumn: 1, wholeLines: true })
+    expect(find('picked')).toBeUndefined()
+
+    hub!.handle({ type: 'ready' })
+    await waitFor(() => find('selection'))
+    expect(all('picked')).toEqual([
+      { type: 'picked', kind: 'file', value: 'a.ts' },
+      { type: 'picked', kind: 'dir', value: 'docs' },
+      { type: 'picked', kind: 'img', value: 'shot.PNG' },
+    ])
+    expect(posted.indexOf(find('activeTab')!)).toBeLessThan(posted.indexOf(find('picked')!))
+
+    posted = []
+    const outside = path.join(home, 'notes.md')
+    fs.writeFileSync(outside, '')
+    hub!.addPaths([outside])
+    expect(all('picked')).toEqual([{ type: 'picked', kind: 'file', value: outside }])
+  })
+
+  it('puts the problems of a file in the field: the lines for one, the file for several', async () => {
+    const file = path.join(project, 'src', 'a.ts')
+    const problem = { line: 12, column: 5, endLine: 13, severity: 'error' as const, code: 'TS2322', source: 'ts', message: 'Bad type.' }
+    make()
+    hub!.sendProblems(file, [problem])
+    expect(find('fieldText')).toBeUndefined()
+    hub!.handle({ type: 'ready' })
+    await waitFor(() => find('fieldText'))
+    expect(find('selection')).toEqual({ type: 'selection', path: path.join('src', 'a.ts'), startLine: 12, startColumn: 1, endLine: 13, endColumn: 1, wholeLines: true })
+    expect(find('fieldText')).toEqual({ type: 'fieldText', text: 'Fix this problem: error TS2322 (ts): Bad type.' })
+    expect(posted.indexOf(find('selection')!)).toBeLessThan(posted.indexOf(find('fieldText')!))
+
+    posted = []
+    hub!.sendProblems(file, [problem, { ...problem, line: 2, severity: 'warning' }])
+    expect(find('picked')).toEqual({ type: 'picked', kind: 'file', value: path.join('src', 'a.ts') })
+    expect(find('fieldText')?.text).toContain('- L2:5 warning TS2322')
+    hub!.sendProblems(file, [])
+    expect(all('fieldText')).toHaveLength(1)
+  })
+
+  it('puts a terminal selection in the field as a code block, nothing for an empty one', async () => {
+    make().handle({ type: 'ready' })
+    await waitFor(() => find('activeTab'))
+    hub!.sendTerminalText('  \n')
+    hub!.sendTerminalText('$ ls\na.ts\n')
+    expect(all('fieldText')).toEqual([{ type: 'fieldText', text: '```text\n$ ls\na.ts\n```' }])
+  })
+
+  it('lets an idle tab\'s process go after the delay, and resumes the conversation on the next message', async () => {
+    const argsFile = path.join(home, 'args.jsonl')
+    process.env.FAKE_CLAUDE_ARGS = argsFile
+    let minutes: unknown = 30
+    try {
+      make({ editor: { ...editorStub(), idleSleepMinutes: () => minutes } })
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      await waitFor(() => find('status', (m) => m.sessionId === 't1' && m.state === 'idle'))
+      const later = Date.now() + 30 * 60_000
+      hub!.sleepIdle(later)
+      expect(find('processReplaced')).toBeUndefined()
+
+      writeJsonl(path.join(home, 'projects', slugFor(project), 'fake-session-1.jsonl'), [{ type: 'user', uuid: 'u1', message: { content: 'hello' } }])
+      minutes = 0
+      hub!.sleepIdle(later)
+      expect(find('processReplaced')).toBeUndefined()
+      minutes = 30
+      hub!.sleepIdle(Date.now() + 29 * 60_000)
+      expect(find('processReplaced')).toBeUndefined()
+      hub!.sleepIdle(later)
+      expect(find('processReplaced')).toEqual({ type: 'processReplaced', sessionId: 't1' })
+
+      posted = []
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: 'again' })
+      await waitFor(() => find('status', (m) => m.sessionId === 't1' && m.state === 'idle'))
+      const launches = fs.readFileSync(argsFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as string[]).filter((args) => args[0] === '--print' && !args.includes('--safe-mode'))
+      expect(launches).toHaveLength(2)
+      expect(launches.at(-1)).toEqual(expect.arrayContaining(['--resume', 'fake-session-1']))
+    } finally {
+      delete process.env.FAKE_CLAUDE_ARGS
+    }
+  })
+
+  it('says what a turn did to the files before its result, Bash included', async () => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: project, stdio: 'ignore' })
+    git('init', '-q')
+    git('config', 'user.email', 'test@example.com')
+    git('config', 'user.name', 'Test')
+    fs.writeFileSync(path.join(project, 'a.txt'), 'old\n')
+    git('add', '.')
+    git('commit', '-q', '-m', 'start')
+
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'BASH-WRITE a.txt new' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    const agent = posted.filter((m) => m.type === 'agent').map((m) => m.event as Message)
+    const settled = agent.findIndex((event) => event.type === 'files_settled')
+    expect(settled).toBeGreaterThan(-1)
+    expect(settled).toBeLessThan(agent.findIndex((event) => event.type === 'result'))
+    expect(agent[settled]).toEqual({
+      type: 'files_settled',
+      turn: find('promptEcho')!.uuid,
+      files: [{ path: path.join(project, 'a.txt'), added: 1, removed: 1, edits: [{ kind: 'patch', hunks: [{ oldStart: 1, newStart: 1, lines: ['-old', '+new'] }] }] }],
+    })
+
+    posted = []
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: 'nothing to change' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    expect(find('agent', (m) => (m.event as Message).type === 'files_settled')).toBeUndefined()
+  })
+
+  it('plays a turn\'s footprint again with its conversation, and forgets it with the conversation', async () => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: project, stdio: 'ignore' })
+    git('init', '-q')
+    fs.writeFileSync(path.join(project, '.gitignore'), '*\n')
+    make({ editor: editorStub() }).handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'BASH-WRITE out/a.txt hello' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    const turn = String(find('promptEcho')!.uuid)
+    expect(find('agent', (m) => (m.event as Message).type === 'files_settled')).toBeUndefined()
+
+    fs.writeFileSync(path.join(project, '.gitignore'), '')
+    posted = []
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: 'BASH-WRITE out/b.txt again' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    const second = String(find('promptEcho')!.uuid)
+    expect(find('agent', (m) => (m.event as Message).type === 'files_settled')).toBeDefined()
+
+    const transcript = path.join(home, 'projects', slugFor(project), 'played.jsonl')
+    writeJsonl(transcript, [
+      { type: 'user', uuid: turn, message: { role: 'user', content: 'first' } },
+      { type: 'assistant', uuid: 'a1', message: { content: [{ type: 'text', text: 'written' }] } },
+      { type: 'user', uuid: second, message: { role: 'user', content: 'second' } },
+      { type: 'assistant', uuid: 'a2', message: { content: [{ type: 'text', text: 'written' }] } },
+    ])
+    posted = []
+    hub!.handle({ type: 'resumeSession', sessionId: 't2', conversationId: 'played', title: 'played' })
+    const replayed = posted.filter((m) => m.type === 'agent' && m.sessionId === 't2').map((m) => m.event as Message)
+    expect(replayed.map((event) => event.type)).toEqual(['user', 'assistant', 'user', 'assistant', 'files_settled'])
+    expect(replayed.at(-1)).toMatchObject({ turn: second, files: [{ path: path.join(project, 'out', 'b.txt'), created: true }] })
+
+    hub!.handle({ type: 'closeSession', sessionId: 't2' })
+    hub!.handle({ type: 'deleteConversation', id: 'played' })
+    await waitFor(() => (fs.existsSync(path.join(home, 'codeside', 'footprints')) && fs.readdirSync(path.join(home, 'codeside', 'footprints')).every((dir) => fs.readdirSync(path.join(home, 'codeside', 'footprints', dir)).length === 0) ? true : undefined))
   })
 
   it('refuses a control request it does not know rather than leave the CLI waiting', async () => {
@@ -1050,6 +1307,25 @@ describe('SessionHub', () => {
     await waitFor(() => (all('changesReverted').length === 2 ? true : undefined))
     expect(all('changesReverted')[1]).toMatchObject({ restore: true, files: [{ outcome: 'restored' }] })
     expect(fs.readFileSync(file, 'utf8')).toBe('a\nB\nc\n')
+  })
+
+  it('opens a diff of a turn\'s changes against the file, or says why not', () => {
+    const file = path.join(project, 'f.txt')
+    fs.writeFileSync(file, 'a\nB\nc\n')
+    const edits = [{ kind: 'patch', hunks: [{ oldStart: 1, newStart: 1, lines: [' a', '-b', '+B', ' c'] }] }]
+    const diffs: [string, string, boolean][] = []
+    const calls = { opened: [] as string[], notices: [] as string[] }
+    make({ editor: { ...editorStub(calls), openDiff: (target, before, exists) => diffs.push([target, before, exists]) } })
+    hub!.handle({ type: 'openDiff', path: 'f.txt', edits })
+    expect(diffs).toEqual([[file, 'a\nb\nc\n', true]])
+
+    fs.writeFileSync(file, 'other\n')
+    hub!.handle({ type: 'openDiff', path: 'f.txt', edits })
+    expect(calls.opened).toEqual([file])
+    hub!.handle({ type: 'openDiff', path: 'none.txt', edits })
+    hub!.handle({ type: 'openDiff', path: 'f.txt', edits: [{ kind: 'patch' }] })
+    expect(calls.notices).toEqual(["f.txt no longer holds this turn's lines: opened as it is now", 'none.txt is gone'])
+    expect(diffs).toHaveLength(1)
   })
 
   it('reorders groups and the tabs inside a group', () => {

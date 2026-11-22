@@ -28,6 +28,11 @@ whose copyright and license notices are kept unchanged. The interface in
   `webview/src/stats/catalogue.test.ts`: tests that compared the interface with the original Kotlin
   sources removed, since those sources are not part of this project.
 - `webview/src/components/Thanks.test.ts`: share text test follows the new share text.
+- `webview/src/components/items/ChangesRow.tsx` and its new test, `webview/src/hooks/useOpenFile.ts`,
+  `webview/src/App.tsx`, `webview/src/protocol.ts`, `webview/src/i18n/*.ts`: a button on each row of a
+  turn's changed files opens the file in VSCode's diff against what it read before the turn (`openDiff`).
+- `webview/src/App.tsx`, `webview/src/protocol.ts`: a `fieldText` message adds text to the input field of the
+  tab on screen (the problems VSCode reports, from "Fix with Codeside").
 
 The VSCode extension in `src/` is new code replacing the original Kotlin
 JetBrains shell.

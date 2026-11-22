@@ -143,6 +143,8 @@ export interface EngineOptions {
   account?: string
   environment?: (account: string) => Record<string, string> | undefined
   labelOf?: (account: string) => string
+  /** A question waits for the person, said where they may see it with the panel closed. */
+  notify?: (body: string) => void
   log?: (line: string) => void
   tickMs?: number
   cardCeilingMs?: number
@@ -1214,6 +1216,7 @@ export class ScenarioEngine {
       this.setPhase('blocked')
       this.current = { ...this.current, state: 'blocked' }
       this.standOn(step, request)
+      this.options.notify?.(`${step.title}: ${questionTitle(request) || request.toolName}`)
       this.changed()
       return
     }

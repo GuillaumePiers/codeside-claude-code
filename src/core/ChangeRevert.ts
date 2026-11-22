@@ -224,6 +224,29 @@ export const applyToFile = (file: string, edits: Edit[], restore: boolean): Outc
   }
 }
 
+export type BeforeTurn = { text: string; exists: boolean } | 'changed' | 'missing' | 'failed'
+
+/**
+ * What a file read before the turn, worked out from the file as it is now, for a diff against it; `exists` says
+ * whether there is a file now to set it beside.
+ */
+export const beforeTurn = (file: string, edits: Edit[]): BeforeTurn => {
+  if (!path.isAbsolute(file) || edits.length === 0) return 'failed'
+  try {
+    const current = read(file)
+    if (removes(edits)) {
+      const was = unremove(edits)
+      return typeof was === 'object' ? { text: was.text, exists: current !== undefined } : 'failed'
+    }
+    if (current === undefined) return 'missing'
+    if (edits[0]?.kind === 'create') return { text: '', exists: true }
+    const undone = undo(current, edits)
+    return typeof undone === 'object' ? { text: undone.text, exists: true } : 'changed'
+  } catch {
+    return 'failed'
+  }
+}
+
 /** The page's request, read with care: a malformed file or edit is dropped, not guessed at. */
 export const requestsOf = (value: unknown): { path: string; edits: Edit[] }[] => {
   if (!Array.isArray(value)) return []

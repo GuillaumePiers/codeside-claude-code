@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react'
 import { NOTHING_KNOWN, type KnownFiles } from '../feed/paths'
-import type { PicturePlace } from '../protocol'
+import type { FileEdit, PicturePlace } from '../protocol'
 
 /** What the panel asks the IDE to open, and where in it to land. */
 export interface OpenFileRequest {
@@ -43,6 +43,15 @@ export const OpenFileContext = createContext<((request: OpenFileRequest) => void
 
 /** The editor to open a named file in, or null where there is none - see [OpenFileContext]. */
 export const useOpenFile = (): ((request: OpenFileRequest) => void) | null => useContext(OpenFileContext)
+
+/**
+ * Codeside: a changed file opened in the IDE's own diff, against what it read before the turn (see the openDiff
+ * message). Null where the shell has no diff to offer - the phone, the harness.
+ */
+export const OpenDiffContext = createContext<((path: string, edits: FileEdit[]) => void) | null>(null)
+
+/** The IDE's diff for a changed file, or null where there is none - see [OpenDiffContext]. */
+export const useOpenDiff = (): ((path: string, edits: FileEdit[]) => void) | null => useContext(OpenDiffContext)
 
 /**
  * Opening the picture behind a chip in the editor, wherever it is (see chipOpening): a file opens as itself,

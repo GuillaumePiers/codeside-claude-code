@@ -1525,6 +1525,7 @@ export const ru: Dict = {
         return `${n} файлов`
       },
       revert: 'Откатить этот файл',
+      diff: 'Сравнить с состоянием до хода',
       revertAll: 'Откатить все',
       reverting: 'Откатываю…',
       restore: 'Вернуть изменения',

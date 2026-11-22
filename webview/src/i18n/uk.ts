@@ -1547,6 +1547,7 @@ export const uk: Dict = {
         return `${n} файлів`
       },
       revert: 'Відкотити цей файл',
+      diff: 'Порівняти зі станом до ходу',
       revertAll: 'Відкотити все',
       reverting: 'Відкочую…',
       restore: 'Повернути зміни',

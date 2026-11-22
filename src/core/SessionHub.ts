@@ -19,7 +19,9 @@ import { agentTranscript } from './Agents'
 import { DebugTrail, debugReport } from './Feedback'
 import { ScenarioDesk } from './scenarios/ScenarioDesk'
 import { ScenarioStore } from './scenarios/ScenarioStore'
+import { QueueStore } from './scenarios/QueueStore'
 import { RunStore } from './scenarios/RunStore'
+import { ScheduleStore } from './scenarios/ScheduleStore'
 import { ScenarioConversations } from './scenarios/ScenarioConversations'
 import { type CarryOnReason, CarryOns, carryOnWords, forAgent, helpersAtWork, isDue, isLimitRefusal, limitAcross, limitWait, rateLimitOf } from './CarryOns'
 import { Accounts } from './accounts/Accounts'
@@ -41,7 +43,7 @@ import {
   repositoryOverrides,
 } from './ClaudeSettings'
 import { listProjectFiles } from './Files'
-import { applyToFile, requestsOf } from './ChangeRevert'
+import { applyToFile, beforeTurn, requestsOf } from './ChangeRevert'
 import { type ClosedChat, ClosedTabs, chatKey, panelKey } from './ClosedTabs'
 import { Pictures, dataUrlOfFile, pictureInTranscript, saveDownload } from './Pictures'
 import { type Code, codeOf, codeOfError, detailOf, forPreview, isUuid, refusalOf, refusalOfError, waitsOnUnread } from './Rewind'
@@ -50,6 +52,14 @@ import { StatsLedger } from './stats/StatsLedger'
 import { TranscriptTokens, millions } from './stats/TranscriptTokens'
 import { type EditorSnapshot, descriptor, reminder } from './EditorContext'
 import { Settings, type SettingsStore } from './Settings'
+import { kindOfPath } from '../../webview/src/feed/reference'
+import { type Problem, problemsText } from './Problems'
+import { terminalBlock } from './TerminalText'
+import { type SleepFacts, dueToSleep, sleepMinutes } from './IdleSleep'
+import { type Snapshot, footprint, takeSnapshot } from './TurnFootprint'
+import { Footprints, isPrompt } from './Footprints'
+import { projectKey } from './scenarios/RunStore'
+import { type RunFacts, type StatusSummary, type TabFacts, statusSummary } from './StatusSummary'
 import {
   ASK_DISMISSED,
   ASK_TOOL,
@@ -101,6 +111,8 @@ export interface HubOptions {
   searchWarmUpMs?: number
   /** Where the Claude accounts' registry and credential drawers live; `~/.codeside` when absent. */
   accountsDir?: string
+  /** How often the scheduled hours and the scenario queue are looked at (tests shorten it). */
+  scenarioClockMs?: number
   /** How often and how long a sign-in in a terminal is waited for (tests shorten them). */
   accountPollMs?: number
   accountWaitMs?: number
@@ -140,6 +152,12 @@ export interface HubOptions {
     /** The keyboard shortcuts editor, filtered down to the panel's own keys. */
     openKeymap?: () => void
     openFile: (filePath: string, line?: number, column?: number) => void
+    /** VSCode's diff: [before] on the left, the file itself on the right - or nothing, for a file that is gone. */
+    openDiff?: (filePath: string, before: string, exists: boolean) => void
+    /** The line in VSCode's status bar, said when it changes; undefined hides it (see StatusSummary.ts). */
+    statusSummary?: (summary: StatusSummary | undefined) => void
+    /** `codeside.idleSleepMinutes`: how long an idle tab keeps its process; 0 for always (see IdleSleep.ts). */
+    idleSleepMinutes?: () => unknown
     openExternal: (url: string) => void
     clipboardWrite: (text: string) => void
     /** Whether the person is not looking at the panel: VSCode's window is not in front or the panel is hidden. */
@@ -308,14 +326,62 @@ export class SessionHub {
   private readonly shownWaits = new Map<string, number | undefined>()
   private carryOnTimer?: NodeJS.Timeout
   private disposed = false
+  /** The scenario runs going, as the last `scenarioLive` named them. */
+  private scenarioRuns: RunFacts[] = []
+  private shownStatus = 'null'
+  private statusQueued = false
+  private statusTimer?: NodeJS.Timeout
+  private readonly options: HubOptions
+  /** The last thing heard or done in each tab, for letting idle processes go. */
+  private readonly lastActive = new Map<string, number>()
+  private readonly sleepTimer: NodeJS.Timeout
+  /** The project as each tab's turn found it, and the turn's name (see TurnFootprint.ts). */
+  private readonly footprints = new Map<string, { snapshot: Snapshot; turn: string }>()
+  /** A tab's events held back while its turn's footprint is measured: the result waits behind it. */
+  private readonly held = new Map<string, Record<string, unknown>[]>()
+  /** The footprints of past turns, played again with their conversations (see Footprints.ts). */
+  private readonly footprintStore: Footprints
+  private readonly footprintPrune: NodeJS.Timeout
+  /** What the editor sent for the input field before the page said it was ready: given to it once it is. */
+  private forField: Record<string, unknown>[] | undefined = []
 
-  constructor(private readonly options: HubOptions) {
+  constructor(given: HubOptions) {
+    // Everything the page is told may change the status bar: it is worked out again after each message.
+    const options: HubOptions = {
+      ...given,
+      post: (message) => {
+        given.post(message)
+        this.statusMoved(message)
+      },
+    }
+    this.options = options
+    this.sleepTimer = setInterval(() => this.sleepIdle(), 60_000)
+    this.sleepTimer.unref()
     this.settings = new Settings(options.store)
     const accountsDir = options.accountsDir ?? path.join(os.homedir(), '.codeside')
+    this.footprintStore = new Footprints(path.join(accountsDir, 'footprints', projectKey(options.cwd)))
+    this.footprintPrune = setTimeout(() => this.footprintStore.prune(), 20_000)
+    this.footprintPrune.unref()
     const runs = new RunStore(accountsDir, options.cwd, options.log)
     this.scenarioConversations = new ScenarioConversations(accountsDir, options.cwd, () => runs.conversations())
     this.scenarios = new ScenarioDesk(new ScenarioStore(options.cwd, claudeHome(), options.log), runs, options.cwd, options.post, {
       conversations: this.scenarioConversations,
+      queue: new QueueStore(accountsDir, options.cwd, options.log),
+      notify: (title, body) => options.editor?.notify?.(`${title}: ${body}`),
+      schedules: new ScheduleStore(accountsDir, options.cwd, options.log),
+      author: () => {
+        // Billed where the scenarios themselves run: the account in use.
+        const env = this.accounts.variables(this.accounts.current())
+        if (!env) return { refused: 'The Claude account in use cannot be reached.' }
+        return {
+          executable: this.executable,
+          env,
+          model: this.settings.starting.model ?? '',
+          effort: this.settings.starting.effort ?? '',
+          settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
+        }
+      },
+      clockMs: options.scenarioClockMs,
       log: options.log,
       environment: (account) => this.accounts.variables(account),
       labelOf: (account) => {
@@ -429,7 +495,56 @@ export class SessionHub {
 
   /** "Send to Codeside" from the editor: a reference to the selection goes into the input field. */
   sendSelection(selection: Record<string, unknown>): void {
-    this.options.post({ type: 'selection', ...selection })
+    this.toField([{ type: 'selection', ...selection }])
+  }
+
+  /**
+   * Files and folders from the explorer or an editor's tab, as chips in the input field - the answer the page
+   * knows from the IDE's file picker. Named from the project's root when inside it, in full otherwise.
+   */
+  addPaths(paths: string[]): void {
+    const picked = paths.flatMap((given) => {
+      const full = path.resolve(this.options.cwd, given)
+      const value = this.fieldPath(full)
+      try {
+        return [{ type: 'picked', kind: fs.statSync(full).isDirectory() ? 'dir' : kindOfPath(value), value }]
+      } catch {
+        return []
+      }
+    })
+    if (picked.length > 0) this.toField(picked)
+  }
+
+  /**
+   * "Fix with Codeside": the problems VSCode reports in a file, put in the input field to be read before sending -
+   * the lines they stand on as a chip for one, the file for several, then what they say.
+   */
+  sendProblems(file: string, problems: Problem[]): void {
+    if (problems.length === 0) return
+    const value = this.fieldPath(path.resolve(this.options.cwd, file))
+    const [one] = problems
+    const chip =
+      problems.length === 1 && one
+        ? { type: 'selection', path: value, startLine: one.line, startColumn: 1, endLine: Math.max(one.endLine, one.line), endColumn: 1, wholeLines: true }
+        : { type: 'picked', kind: 'file', value }
+    this.toField([chip, { type: 'fieldText', text: problemsText(problems, this.panelLanguage()) }])
+  }
+
+  /** A terminal's selection, as a code block in the input field. */
+  sendTerminalText(selection: string): void {
+    const text = terminalBlock(selection, this.panelLanguage())
+    if (text) this.toField([{ type: 'fieldText', text }])
+  }
+
+  /** A path as the input field names it: from the project's root when inside it, in full otherwise. */
+  private fieldPath(full: string): string {
+    const inside = path.relative(this.options.cwd, full)
+    return inside && !inside.startsWith('..') && !path.isAbsolute(inside) ? inside : full
+  }
+
+  private toField(messages: Record<string, unknown>[]): void {
+    if (this.forField) this.forField.push(...messages)
+    else this.options.post(messages.length === 1 ? messages[0] : messages)
   }
 
   /** The editor's theme changed: the panel follows it unless a theme was chosen in its settings. */
@@ -677,6 +792,9 @@ export class SessionHub {
       case 'rewind':
         void this.rewind(sessionId, str(message.uuid), str(message.lastSeen), message.conversation === true, message.files === true)
         return
+      case 'openDiff':
+        this.openDiff(message.path, message.edits)
+        return
       case 'revertChanges':
         void this.revertChanges(sessionId, str(message.id), message.files, message.restore === true)
         return
@@ -833,6 +951,9 @@ export class SessionHub {
     for (const move of this.moving.values()) clearTimeout(move.timer)
     this.moving.clear()
     if (this.carryOnTimer) clearTimeout(this.carryOnTimer)
+    clearTimeout(this.statusTimer)
+    clearInterval(this.sleepTimer)
+    clearTimeout(this.footprintPrune)
     this.aiRuns.stopAll()
     for (const tab of this.tabs.values()) tab.process?.kill()
     this.tabs.clear()
@@ -870,6 +991,9 @@ export class SessionHub {
       ...[...this.tabs.values()].map((tab) => ({ type: 'sessionTitle', sessionId: tab.id, title: tab.title })),
     ])
     this.replayTabs()
+    const waiting = this.forField ?? []
+    this.forField = undefined
+    if (waiting.length > 0) this.options.post(waiting)
     for (const tab of this.tabs.values()) for (const event of this.modStates.of(tab.id)) this.options.post({ type: 'agent', sessionId: tab.id, event })
     if (Object.keys(this.addedCommands.all()).length > 0) this.sendAddedCommands()
     this.dockChanged()
@@ -1211,7 +1335,8 @@ export class SessionHub {
       const file = tab.conversationId ? transcriptFile(this.options.cwd, tab.conversationId) : undefined
       if (!file) continue
       const page = readPage(file)
-      const events = tab.fork ? withSeam(page.events, tab.fork) : page.events
+      const played = this.footprintStore.withFootprints(page.events)
+      const events = tab.fork ? withSeam(played, tab.fork) : played
       this.options.post([
         { type: 'conversation', sessionId, conversationId: tab.conversationId },
         ...(tab.model ? [{ type: 'model', sessionId, model: tab.model, applied: true, born: true }] : []),
@@ -1265,7 +1390,7 @@ export class SessionHub {
     const file = transcriptFile(this.options.cwd, fork.source)
     const kept = file ? inheritedUuids(file, fork.at) : new Set<string>()
     const inherited = file ? readPage(file, undefined, Number.MAX_SAFE_INTEGER).events.filter((event) => kept.has(str(event.uuid))) : []
-    const events = [...inherited.slice(-200), seamEvent(fork)]
+    const events = [...this.footprintStore.withFootprints(inherited.slice(-200)), seamEvent(fork)]
     this.options.post([
       ...(tab.model ? [{ type: 'model', sessionId: tab.id, model: tab.model, applied: true, born: true }] : []),
       { type: 'restoreStarted', sessionId: tab.id, from: 0 },
@@ -1341,6 +1466,8 @@ export class SessionHub {
     const saved = this.options.editor?.saveAll() ?? Promise.resolve()
     void saved
       .catch((error) => this.options.log(`could not save files before the turn: ${String(error)}`))
+      // The project as the turn finds it, before the agent can touch it; a message said into a turn keeps the turn's.
+      .then(() => (steering ? undefined : this.photograph(tab, uuid)))
       .then(() => {
         const process = tab.process ?? this.start(tab)
         if (!process) {
@@ -1707,6 +1834,25 @@ export class SessionHub {
   }
 
   /** A turn's changes put back in these files - or, with `restore`, made again - and how each went. */
+  private openDiff(rawPath: unknown, rawEdits: unknown): void {
+    const editor = this.options.editor
+    const [file] = requestsOf([{ path: rawPath, edits: rawEdits }])
+    if (!editor?.openDiff || !file) return
+    const target = path.resolve(this.options.cwd, file.path)
+    const before = beforeTurn(target, file.edits)
+    if (typeof before === 'object') {
+      editor.openDiff(target, before.text, before.exists)
+      return
+    }
+    const name = path.basename(target)
+    if (before === 'changed') {
+      editor.notify?.(`${name} no longer holds this turn's lines: opened as it is now`)
+      editor.openFile(target)
+    } else {
+      editor.notify?.(before === 'missing' ? `${name} is gone` : `${name} could not be read`)
+    }
+  }
+
   private async revertChanges(sessionId: string, id: string, raw: unknown, restore: boolean): Promise<void> {
     const files = requestsOf(raw)
     if (!id || files.length === 0) return
@@ -2040,6 +2186,7 @@ export class SessionHub {
       return undefined
     }
     this.options.log(`starting claude for ${tab.id}`)
+    this.lastActive.set(tab.id, Date.now())
     this.trail.note(tab.id, `started${tab.conversationId ? ' (resume)' : ''}`)
     // The mods run inside the process: a new one loads them anew, and what the old one had standing goes.
     this.letModsGo(tab)
@@ -2061,7 +2208,7 @@ export class SessionHub {
         ...(fileCheckpointing(this.options.cwd, this.settingSources()) ? { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' } : {}),
       },
       allowBypass: this.flags.allowBypass,
-      onEvent: (event) => this.onEvent(tab, event),
+      onEvent: (event) => this.receive(tab, event),
       onStderr: (text) => {
         this.options.log(`claude stderr (${tab.id}): ${text.trim()}`)
         this.trail.note(tab.id, `stderr: ${text.trim()}`)
@@ -2087,7 +2234,45 @@ export class SessionHub {
     return process
   }
 
+  private async photograph(tab: Tab, turn: string): Promise<void> {
+    const snapshot = await takeSnapshot(this.options.cwd).catch(() => undefined)
+    if (snapshot) this.footprints.set(tab.id, { snapshot, turn })
+    else this.footprints.delete(tab.id)
+  }
+
+  /**
+   * The process's events, with one stop: a turn's result waits for what the turn did to the files, said first as
+   * `files_settled` (see settleChanges in the page) - the list it closes takes the files from there.
+   */
+  private receive(tab: Tab, event: Record<string, unknown>): void {
+    const held = this.held.get(tab.id)
+    if (held) {
+      held.push(event)
+      return
+    }
+    const print = event.type === 'result' ? this.footprints.get(tab.id) : undefined
+    if (!print) {
+      this.onEvent(tab, event)
+      return
+    }
+    this.footprints.delete(tab.id)
+    this.held.set(tab.id, [event])
+    void footprint(print.snapshot)
+      .catch(() => [])
+      .then((files) => {
+        const events = this.held.get(tab.id) ?? []
+        this.held.delete(tab.id)
+        if (this.disposed || this.tabs.get(tab.id) !== tab) return
+        if (files.length > 0) {
+          this.footprintStore.keep(print.turn, files)
+          this.options.post({ type: 'agent', sessionId: tab.id, event: { type: 'files_settled', turn: print.turn, files } })
+        }
+        for (const one of events) this.onEvent(tab, one)
+      })
+  }
+
   private onEvent(tab: Tab, event: Record<string, unknown>): void {
+    this.lastActive.set(tab.id, Date.now())
     // The control channel is between us and the CLI; the page never sees it as such.
     if (event.type === 'control_request') {
       this.onPermission(tab, event)
@@ -2309,6 +2494,84 @@ export class SessionHub {
     this.carryOnTimer.unref()
   }
 
+  /** The minute's check: the processes of tabs left alone long enough are let go (see IdleSleep.ts). */
+  sleepIdle(now = Date.now()): void {
+    if (this.disposed) return
+    const minutes = sleepMinutes(this.options.editor?.idleSleepMinutes?.())
+    if (minutes === 0) return
+    const waiting = new Map<string, number>()
+    for (const pending of [this.permissions, this.plans, this.asks]) {
+      for (const { tab } of pending.values()) waiting.set(tab.id, (waiting.get(tab.id) ?? 0) + 1)
+    }
+    for (const tab of this.tabs.values()) {
+      const helpers = this.helpers.get(tab.id)
+      const facts: SleepFacts = {
+        idleProcess: tab.process !== undefined && tab.status === 'idle',
+        resumable: tab.conversationId !== undefined && transcriptFile(this.options.cwd, tab.conversationId) !== undefined,
+        waiting: waiting.get(tab.id) ?? 0,
+        queued: this.queue.of(tab.id).length,
+        owed: this.carryOns.of(tab.id) !== undefined,
+        helpers: helpers !== undefined && helpersAtWork(helpers.pending.size, helpers.heard, now),
+        moving: this.moving.has(tab.id) || this.renewing.has(tab.id) || this.restartPending.has(tab.id),
+        mods: this.modStates.of(tab.id).length > 0,
+        lastActive: this.lastActive.get(tab.id) ?? now,
+      }
+      if (!dueToSleep(facts, now, minutes)) continue
+      this.options.log(`claude asleep for ${tab.id} after ${minutes} min idle`)
+      this.trail.note(tab.id, 'asleep')
+      this.dropProcess(tab)
+    }
+  }
+
+  /** A tab put on screen from outside the panel - the status bar's click. */
+  showTab(sessionId: string): void {
+    if (this.tabs.has(sessionId)) this.options.post({ type: 'activeTab', sessionId })
+  }
+
+  private statusMoved(message: unknown): void {
+    for (const one of Array.isArray(message) ? (message as unknown[]) : [message]) {
+      const live = one as { type?: unknown; runs?: unknown }
+      if (live?.type !== 'scenarioLive' || !Array.isArray(live.runs)) continue
+      this.scenarioRuns = (live.runs as { scenarioName?: unknown; state?: unknown }[]).map((run) => ({
+        name: str(run.scenarioName),
+        going: run.state === 'starting' || run.state === 'running',
+        blocked: run.state === 'blocked',
+      }))
+    }
+    if (this.statusQueued) return
+    this.statusQueued = true
+    queueMicrotask(() => {
+      this.statusQueued = false
+      this.refreshStatus()
+    })
+  }
+
+  private refreshStatus(): void {
+    const say = this.options.editor?.statusSummary
+    if (this.disposed || !say) return
+    const waiting = new Map<string, number>()
+    for (const pending of [this.permissions, this.plans, this.asks]) {
+      for (const { tab } of pending.values()) waiting.set(tab.id, (waiting.get(tab.id) ?? 0) + 1)
+    }
+    const now = Date.now()
+    const tabs: TabFacts[] = [...this.tabs.values()].map((tab) => {
+      const until = this.shownWaits.get(tab.id)
+      return { id: tab.id, title: tab.title, running: tab.status === 'running', waiting: waiting.get(tab.id) ?? 0, ...(until !== undefined ? { limitUntil: until } : {}) }
+    })
+    // A limit runs out without anybody saying so: the bar is looked at again just after.
+    clearTimeout(this.statusTimer)
+    const next = Math.min(...tabs.map((tab) => (tab.limitUntil !== undefined && tab.limitUntil > now ? tab.limitUntil : Infinity)))
+    if (next !== Infinity) {
+      this.statusTimer = setTimeout(() => this.refreshStatus(), Math.min(next - now + 1000, 60_000))
+      this.statusTimer.unref()
+    }
+    const summary = statusSummary(tabs, this.scenarioRuns, this.panelLanguage(), now)
+    const shown = JSON.stringify(summary ?? null)
+    if (shown === this.shownStatus) return
+    this.shownStatus = shown
+    say(summary)
+  }
+
   /** The language the panel speaks: chosen in its settings, else the editor's. */
   private panelLanguage(): string {
     return this.settings.value.language || this.ideLanguage()
@@ -2402,7 +2665,9 @@ export class SessionHub {
     } else {
       try {
         const files = conversationFiles(this.options.cwd, id)
+        const turns = files[0] ? readPage(files[0], undefined, Number.MAX_SAFE_INTEGER).events.filter(isPrompt).map((event) => str(event.uuid)) : []
         if (files.length > 0) await this.options.editor?.trash(files)
+        this.footprintStore.forget(turns)
       } catch (error) {
         this.options.log(`could not move conversation ${id} to the trash: ${String(error)}`)
         outcome = 'refused'
@@ -2456,7 +2721,8 @@ export class SessionHub {
       return
     }
     this.stats.noteResumed(sessionId, conversationId)
-    const page = readPage(file)
+    const read = readPage(file)
+    const page = { ...read, events: this.footprintStore.withFootprints(read.events) }
     // The conversation goes on with the model it was had with, not the panel's default: its messages
     // were sized for that model's context window.
     if (page.model) {
@@ -2483,7 +2749,7 @@ export class SessionHub {
     this.options.post({
       type: 'historyPage',
       sessionId,
-      entries: page.events,
+      entries: this.footprintStore.withFootprints(page.events),
       ...(page.cursor ? { cursor: page.cursor } : {}),
       ...(before ? { before } : {}),
     })
@@ -2648,6 +2914,7 @@ export class SessionHub {
   }
 
   private setStatus(tab: Tab, status: Tab['status']): void {
+    this.lastActive.set(tab.id, Date.now())
     if (tab.status === status) return
     tab.status = status
     this.stats.noteStatus(tab.id, status === 'running')

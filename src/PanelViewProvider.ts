@@ -3,6 +3,10 @@ import * as vscode from 'vscode'
 import { type EditorSnapshot, MAX_SELECTION_CHARS } from './core/EditorContext'
 import { SessionHub } from './core/SessionHub'
 import type { PanelKeyName } from './core/PanelKeys'
+import type { Problem } from './core/Problems'
+import { StatusBar } from './StatusBar'
+import { terminalSelection } from './TerminalSelection'
+import { TurnDiffs } from './TurnDiffs'
 
 /**
  * Hosts the original React interface (built into webview/dist) inside a VSCode side panel and
@@ -62,11 +66,15 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
   static readonly viewId = 'codeside.panel'
 
   private hub?: SessionHub
+  private readonly diffs = new TurnDiffs()
+  private readonly statusBar = new StatusBar()
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly log: vscode.OutputChannel,
-  ) {}
+  ) {
+    context.subscriptions.push(this.diffs, this.statusBar)
+  }
 
   resolveWebviewView(view: vscode.WebviewView): void {
     const dist = vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist')
@@ -148,6 +156,9 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
             .trim()
             .replace(/^['"]|['"]$/g, ''),
         openFile: (filePath, line, column) => void this.openFile(filePath, line, column),
+        openDiff: (filePath, before, exists) => void this.diffs.open(filePath, before, exists),
+        statusSummary: (summary) => this.statusBar.show(summary),
+        idleSleepMinutes: () => vscode.workspace.getConfiguration('codeside').get<unknown>('idleSleepMinutes'),
         openExternal: (url) => void vscode.env.openExternal(vscode.Uri.parse(url)),
         clipboardWrite: (text) => void vscode.env.clipboard.writeText(text),
         clipboardRead: () => Promise.resolve(vscode.env.clipboard.readText()),
@@ -188,6 +199,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
       themeListener.dispose()
       dockListener.dispose()
       hub.dispose()
+      this.statusBar.show(undefined)
     })
   }
 
@@ -200,6 +212,37 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
    * `@src/file.ts (L12:5-L18:30)`, so the agent reads the real file around them.
    */
   /** One of the panel's keys, pressed while the panel has the focus. */
+  /** The status bar's click: the panel, on the tab that waits for the person if there is one. */
+  async focusWaiting(): Promise<void> {
+    const focus = this.statusBar.focus
+    await vscode.commands.executeCommand(`${PanelViewProvider.viewId}.focus`)
+    if (focus) this.hub?.showTab(focus)
+  }
+
+  /** "Add to Codeside" on the explorer's selection or an editor's tab: each file or folder as a chip. */
+  async addToChat(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<void> {
+    const active = vscode.window.activeTextEditor?.document.uri
+    const picked = (uris?.length ? uris : uri ? [uri] : active ? [active] : []).filter((one) => one.scheme === 'file')
+    if (picked.length === 0) return
+    await vscode.commands.executeCommand(`${PanelViewProvider.viewId}.focus`)
+    this.hub?.addPaths(picked.map((one) => one.fsPath))
+  }
+
+  /** "Fix with Codeside": the problems, as the light bulb handed them over, in the input field. */
+  async fixProblems(uri: vscode.Uri, problems: Problem[]): Promise<void> {
+    if (uri?.scheme !== 'file' || !Array.isArray(problems)) return
+    await vscode.commands.executeCommand(`${PanelViewProvider.viewId}.focus`)
+    this.hub?.sendProblems(uri.fsPath, problems)
+  }
+
+  /** "Send Terminal Selection to Codeside": the selected lines of the terminal, as a code block in the field. */
+  async sendTerminalSelection(): Promise<void> {
+    const selection = await terminalSelection()
+    if (!selection?.trim()) return
+    await vscode.commands.executeCommand(`${PanelViewProvider.viewId}.focus`)
+    this.hub?.sendTerminalText(selection)
+  }
+
   panelKey(command: PanelKeyName): void {
     this.hub?.panelKey(command)
   }

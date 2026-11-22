@@ -1,0 +1,13 @@
+{
+  "command.showLog": "Codeside : afficher le journal",
+  "command.sendSelection": "Envoyer la sélection à Codeside",
+  "command.sendTerminalSelection": "Envoyer la sélection du terminal à Codeside",
+  "command.addToChat": "Ajouter à Codeside",
+  "command.focusWaiting": "Codeside : afficher l'onglet qui vous attend",
+  "command.nextTab": "Codeside : onglet suivant",
+  "command.previousTab": "Codeside : onglet précédent",
+  "command.newTab": "Codeside : nouvel onglet",
+  "command.closeTab": "Codeside : fermer l'onglet",
+  "command.reopenTab": "Codeside : rouvrir l'onglet fermé",
+  "command.queue": "Codeside : mettre le message en file d'attente"
+}

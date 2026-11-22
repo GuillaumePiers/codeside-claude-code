@@ -1359,6 +1359,7 @@ export const ja: Dict = {
       fewer: '折りたたむ',
       files: (n) => `${n} ファイル`,
       revert: 'このファイルを元に戻す',
+      diff: 'このターンの前と比較',
       revertAll: 'すべて元に戻す',
       reverting: '元に戻しています…',
       restore: '変更を戻す',

@@ -1803,6 +1803,7 @@ export const en = {
       fewer: 'Show fewer',
       files: (n: number): string => (n === 1 ? '1 file' : `${n} files`),
       revert: 'Revert this file',
+      diff: 'Compare with before the turn',
       revertAll: 'Revert all',
       reverting: 'Reverting…',
       restore: 'Bring the changes back',
