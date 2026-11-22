@@ -1,8 +1,10 @@
-import type { Scenario } from '../../../webview/src/protocol'
+import type { Scenario, ScenarioQueueState, ScenarioQueued } from '../../../webview/src/protocol'
 import { cardRuns, missingInputs, runnable } from '../../../webview/src/scenarios/rules'
 import { readPage, transcriptFile } from '../History'
 import type { RunStore } from './RunStore'
 import type { ScenarioConversations } from './ScenarioConversations'
+import * as QueueRules from './QueueRules'
+import type { QueueStore } from './QueueStore'
 import { type EngineLaunch, ScenarioEngine, carryOnPoint } from './ScenarioEngine'
 import { type StoredRun, finished, summarise } from './ScenarioRun'
 import { ScenarioStore, newId, normalizeScope } from './ScenarioStore'
@@ -15,6 +17,11 @@ const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 const REDRAW_MS = 250
 const WRITE_MS = 2_000
 const LIVE_MS = 1_000
+/** The queue's own beat, for when nothing is ending: a window just opened with turns waiting, one closed mid-run. */
+const QUEUE_BEAT_MS = 30_000
+/** How much of a run's first answer names it in a notification. */
+const MARK_CHARS = 40
+const QUEUE_TITLE = 'Scenario queue'
 
 /** What a run's start needs from the hub: how to raise its processes on which account, or why it cannot. */
 export type LaunchAnswer = { launch: EngineLaunch; account: string } | { refused: string }
@@ -25,6 +32,11 @@ export interface ScenarioDeskOptions {
   environment: (account: string) => Record<string, string> | undefined
   labelOf: (account: string) => string
   conversations: ScenarioConversations
+  /** The project's queue; without it the queue messages are refused. */
+  queue?: QueueStore
+  /** A word in the editor's own corner, for a run nobody may be looking at. */
+  notify?: (title: string, body: string) => void
+  queueBeatMs?: number
   log: (line: string) => void
 }
 
@@ -43,6 +55,33 @@ const answersOf = (scenario: Scenario, values: Record<string, string>): Record<s
   return answers
 }
 
+/** A run's first answer as a name: a link by the last part of its path. Ported from AnswerLabel.kt. */
+export const answerLabel = (inputs: Record<string, string>, chars: number): string => {
+  const line = (Object.values(inputs).find((value) => value.trim()) ?? '').split('\n')[0]?.trim() ?? ''
+  if (!/^https?:\/\/\S+$/i.test(line)) return line.slice(0, chars)
+  let url: URL
+  try {
+    url = new URL(line)
+  } catch {
+    return line.slice(0, chars)
+  }
+  const parts = url.pathname.split('/').filter((part) => part !== '').map((part) => {
+    try {
+      return decodeURIComponent(part)
+    } catch {
+      return part
+    }
+  })
+  const last = parts[parts.length - 1]
+  if (!last) return (url.hostname.replace(/^www\./, '') || line).slice(0, chars)
+  return (/^\d+$/.test(last) && parts.length > 1 ? `${parts[parts.length - 2]}/${last}` : last).slice(0, chars)
+}
+
+const clockOf = (at: number): string => {
+  const time = new Date(at)
+  return [time.getHours(), time.getMinutes(), time.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':')
+}
+
 /**
  * The page's scenario messages. Ported from ScenarioDesk.kt: the shelves, the runs kept on the disk (opening
  * one, its star, deleting it, reading a step's log), and the runs going now - started, answered, stopped,
@@ -52,7 +91,10 @@ export class ScenarioDesk {
   private repaired = false
   private readonly live = new Map<string, Live>()
   private beat?: NodeJS.Timeout
+  private queueBeat?: NodeJS.Timeout
   private lastLive = 0
+  /** Runs the queue has written down and is raising, not live yet. */
+  private readonly raising = new Set<string>()
 
   constructor(
     private readonly store: ScenarioStore,
@@ -60,7 +102,20 @@ export class ScenarioDesk {
     private readonly cwd: string,
     private readonly post: (message: unknown) => void,
     private readonly options: ScenarioDeskOptions,
-  ) {}
+  ) {
+    // Closed now rather than at the first look: the queue reads how the last run ended.
+    this.repair()
+    if (options.queue) {
+      this.queueBeat = setInterval(() => void this.stepQueue(), options.queueBeatMs ?? QUEUE_BEAT_MS)
+      this.queueBeat.unref()
+    }
+  }
+
+  private repair(): void {
+    if (this.repaired) return
+    this.repaired = true
+    this.runs.repairAbandoned(new Set(this.live.keys()))
+  }
 
   /** The window is going: every run's processes go with it; the records are closed at the next start. */
   dispose(): void {
@@ -68,6 +123,8 @@ export class ScenarioDesk {
     this.live.clear()
     if (this.beat) clearInterval(this.beat)
     this.beat = undefined
+    if (this.queueBeat) clearInterval(this.queueBeat)
+    this.queueBeat = undefined
   }
 
   /** True when the message was the scenarios'. */
@@ -106,6 +163,24 @@ export class ScenarioDesk {
       }
       case 'scenarioRun':
         void this.start(str(message.id), str(message.scope), message.inputs)
+        return true
+      case 'scenarioQueue':
+        void this.enqueue(str(message.id), str(message.scope), message.inputs, message.afterSuccess !== false)
+        return true
+      case 'scenarioQueueRemove':
+        this.editQueue((queue) => QueueRules.remove(queue, str(message.entryId)))
+        return true
+      case 'scenarioQueueMove':
+        this.editQueue((queue) => QueueRules.move(queue, str(message.entryId), typeof message.by === 'number' ? message.by : 0))
+        return true
+      case 'scenarioQueueMode':
+        this.editQueue((queue) => QueueRules.mode(queue, str(message.entryId), message.afterSuccess !== false))
+        return true
+      case 'scenarioQueueClear':
+        this.editQueue(QueueRules.clear)
+        return true
+      case 'scenarioQueueGoOn':
+        if (this.editQueue(QueueRules.letGo)) void this.stepQueue()
         return true
       case 'scenarioAnswer':
         this.live.get(str(message.runId))?.engine.answer(message.allow === true, str(message.text))
@@ -170,19 +245,27 @@ export class ScenarioDesk {
 
   /** Both shelves and the runs kept on the disk; the hours come with the schedule. */
   sendList(): void {
-    // A run left "going" by a window that went away is closed once, at the first look.
-    if (!this.repaired) {
-      this.repaired = true
-      this.runs.repairAbandoned(new Set(this.live.keys()))
-    }
+    this.repair()
+    const project = this.store.shelf('project')
+    const user = this.store.shelf('user')
     this.post({
       type: 'scenarios',
-      scenarios: this.store.all(),
+      scenarios: [...(project ?? []), ...(user ?? [])],
       runs: this.runs.summaries(),
       schedules: [],
       // Whether there is a repository to put a shared scenario in at all.
       canShare: this.store.projectDirectory() !== undefined,
     })
+    // A turn whose scenario was deleted is dropped; one whose shelf could not be read is kept.
+    if (this.options.queue) this.sendQueue(this.options.queue.keepOnly(project, user) ?? null)
+  }
+
+  /** The queue as the disk has it; null when the file could not be read, which is not an empty queue. */
+  private sendQueue(known?: ScenarioQueueState | null): void {
+    const queue = this.options.queue
+    if (!queue) return
+    const stored = known === undefined ? queue.stored() : (known ?? undefined)
+    this.post({ type: 'scenarioQueue', queue: stored ?? QueueRules.emptyQueue(), queueUnread: stored === undefined })
   }
 
   /**
@@ -212,17 +295,31 @@ export class ScenarioDesk {
   // --- Running ------------------------------------------------------------------------------------------
 
   private async start(id: string, scope: string, given: unknown): Promise<void> {
+    const refusal = await this.raise(id, scope, given, newId(), false)
+    if (refusal) this.outcome(refusal)
+  }
+
+  /** The scenario, and the answers given to it, or the word for why it cannot run. */
+  private checked(id: string, scope: string, given: unknown): { scenario: Scenario; values: Record<string, string> } | string {
     const scenario = this.store.find(id, scope)
-    if (!scenario) return this.outcome('scenarioGone')
-    if (!runnable(scenario)) return this.outcome('scenarioBroken')
+    if (!scenario) return 'scenarioGone'
+    if (!runnable(scenario)) return 'scenarioBroken'
     const values: Record<string, string> = {}
     if (given && typeof given === 'object') for (const [name, value] of Object.entries(given)) if (typeof value === 'string') values[name] = value
-    if (missingInputs(scenario, values).length > 0) return this.outcome('scenarioMissingInput')
+    if (missingInputs(scenario, values).length > 0) return 'scenarioMissingInput'
+    return { scenario, values }
+  }
+
+  /** Raise a run under the given id; the word for why not, or undefined once it is going. */
+  private async raise(id: string, scope: string, given: unknown, runId: string, scheduled: boolean): Promise<string | undefined> {
+    const checked = this.checked(id, scope, given)
+    if (typeof checked === 'string') return checked
+    const { scenario, values } = checked
     const answer = await this.options.launch()
-    if ('refused' in answer) return this.outcome(answer.refused)
+    if ('refused' in answer) return answer.refused
 
     const record: StoredRun = {
-      id: newId(),
+      id: runId,
       scenarioId: scenario.id,
       scenarioName: scenario.name,
       scope: scenario.scope,
@@ -244,7 +341,7 @@ export class ScenarioDesk {
     }
     const holder = this.hold(record, answer.launch, answer.account)
     this.runs.keep(record)
-    this.post({ type: 'scenarioStarted', runId: record.id })
+    this.post({ type: 'scenarioStarted', runId: record.id, ...(scheduled ? { scheduled: true } : {}) })
     this.sendLive()
     this.startBeating()
     try {
@@ -257,6 +354,7 @@ export class ScenarioDesk {
       this.sendLive()
     }
     this.sendList()
+    return undefined
   }
 
   /** A run's engine, watched by the heartbeat while it goes. */
@@ -268,6 +366,7 @@ export class ScenarioDesk {
         account,
         environment: this.options.environment,
         labelOf: this.options.labelOf,
+        notify: (body) => this.announce(this.markOf(holder.engine.run), body),
         onChange: () => {
           holder.dirty = true
         },
@@ -306,6 +405,8 @@ export class ScenarioDesk {
     }
     if (this.live.has(runId)) this.runs.keep(holder.engine.run)
     this.sendList()
+    // A queue that stopped on this run stands behind it again.
+    void this.stepQueue()
   }
 
   /** The person chose another account: every run going follows, as every tab does. */
@@ -314,6 +415,7 @@ export class ScenarioDesk {
   }
 
   private ended(record: StoredRun): void {
+    const said = this.markOf(record)
     this.live.delete(record.id)
     this.runs.keep(record)
     this.post({ type: 'scenarioRun', run: record })
@@ -322,6 +424,126 @@ export class ScenarioDesk {
     if (this.live.size === 0 && this.beat) {
       clearInterval(this.beat)
       this.beat = undefined
+    }
+    this.announce(said, record.state === 'done' ? 'finished' : record.state === 'stopped' ? 'stopped' : record.error.trim() || 'stopped on a failure')
+    void this.stepQueue()
+  }
+
+  // --- The queue ----------------------------------------------------------------------------------------
+
+  /** On the end of the queue; refused now, while somebody is looking, rather than when its turn comes. */
+  private async enqueue(id: string, scope: string, given: unknown, afterSuccess: boolean): Promise<void> {
+    const queue = this.options.queue
+    if (!queue) return this.outcome('queueNotWritten')
+    const checked = this.checked(id, scope, given)
+    if (typeof checked === 'string') return this.outcome(checked)
+    const { scenario, values } = checked
+    const entry: ScenarioQueued = {
+      id: newId(),
+      scenarioId: scenario.id,
+      scope: scenario.scope,
+      scenarioName: scenario.name,
+      inputs: answersOf(scenario, values),
+      afterSuccess,
+      addedAt: Date.now(),
+      failure: '',
+    }
+    if (!queue.edit((current) => QueueRules.put(current, entry, this.outcomeOf(current), Date.now()))) {
+      this.sendQueue()
+      return this.outcome('queueNotWritten')
+    }
+    this.sendQueue()
+    await this.stepQueue()
+  }
+
+  /** Change the queue; told either way, as the disk has it. */
+  private editQueue(change: (queue: ScenarioQueueState) => ScenarioQueueState): boolean {
+    const queue = this.options.queue
+    if (!queue) {
+      this.outcome('queueNotWritten')
+      return false
+    }
+    const written = queue.edit(change)
+    this.sendQueue()
+    if (!written) this.outcome('queueNotWritten')
+    return written
+  }
+
+  /** One step: raise the next turn, stand behind a run, stop, or nothing. The turn is written as taken first. */
+  private async stepQueue(): Promise<void> {
+    const queue = this.options.queue
+    if (!queue) return
+    const runId = newId()
+    let decided: QueueRules.QueueMove
+    try {
+      decided = queue.claimNext((current) => this.aheadOf(current), runId, Date.now())
+    } catch (error) {
+      this.options.log(`scenarios: the queue stumbled: ${String(error)}`)
+      return
+    }
+    if (decided.kind === 'wait') return
+    this.sendQueue(decided.queue)
+    if (decided.kind === 'follow') return
+    if (decided.kind === 'hold') {
+      this.announce(QUEUE_TITLE, `Stopped: ${decided.queue.heldName || 'the run before'} did not finish. Nothing after it will start.`)
+      return
+    }
+    const { entry } = decided
+    this.raising.add(runId)
+    let refusal: string | undefined
+    try {
+      refusal = await this.raise(entry.scenarioId, entry.scope, entry.inputs, runId, true)
+    } catch (error) {
+      refusal = 'crashed'
+      this.options.log(`scenarios: a queued run would not start: ${String(error)}`)
+    } finally {
+      this.raising.delete(runId)
+    }
+    if (!refusal) return
+    queue.putBack(entry, refusal)
+    this.sendQueue()
+    this.announce(QUEUE_TITLE, `Stopped: ${entry.scenarioName} would not start. It is still first in line.`)
+  }
+
+  private aheadOf(queue: ScenarioQueueState): QueueRules.QueueAhead {
+    const outcome = this.outcomeOf(queue)
+    const asked = !queue.held && queue.waiting.length > 0 && outcome !== QueueRules.OUTCOME_GOING
+    return { outcome, going: asked ? this.goingBeside(queue.runId) : [] }
+  }
+
+  /** Every run of this project going now but [except]: this window's first, the disk for the other windows'. */
+  private goingBeside(except: string): QueueRules.QueueGoing[] {
+    const here = [...this.live.values()].map((holder) => holder.engine.run).filter((run) => run.id !== except)
+    if (here.length > 0) return here.map((run) => ({ id: run.id, name: run.scenarioName, startedAt: run.startedAt }))
+    return this.runs
+      .summaries()
+      .filter((summary) => summary.id !== except && !finished(summary.state))
+      .map((summary) => ({ id: summary.id, name: summary.scenarioName, startedAt: summary.startedAt }))
+  }
+
+  private outcomeOf(queue: ScenarioQueueState): string {
+    if (!queue.runId) return QueueRules.OUTCOME_NONE
+    if (this.live.has(queue.runId) || this.raising.has(queue.runId)) return QueueRules.OUTCOME_GOING
+    const record = this.runs.read(queue.runId)
+    if (!record) return QueueRules.OUTCOME_UNKNOWN
+    return finished(record.state) ? record.state : QueueRules.OUTCOME_GOING
+  }
+
+  // --- Notifications ------------------------------------------------------------------------------------
+
+  /** A run's name for a notification: its first answer, and the second it started when that is not enough. */
+  private markOf(record: StoredRun): string {
+    const answer = answerLabel(record.inputs, MARK_CHARS)
+    const crowded = [...this.live.values()].filter((holder) => holder.engine.run.scenarioId === record.scenarioId).length > 1
+    const said = [answer, !answer || crowded ? clockOf(record.startedAt) : ''].filter((part) => part).join(' · ')
+    return said ? `${record.scenarioName} - ${said}` : record.scenarioName
+  }
+
+  private announce(title: string, body: string): void {
+    try {
+      this.options.notify?.(title, body)
+    } catch (error) {
+      this.options.log(`scenarios: a notification failed: ${String(error)}`)
     }
   }
 

@@ -19,6 +19,7 @@ import { agentTranscript } from './Agents'
 import { DebugTrail, debugReport } from './Feedback'
 import { ScenarioDesk } from './scenarios/ScenarioDesk'
 import { ScenarioStore } from './scenarios/ScenarioStore'
+import { QueueStore } from './scenarios/QueueStore'
 import { RunStore } from './scenarios/RunStore'
 import { ScenarioConversations } from './scenarios/ScenarioConversations'
 import { type CarryOnReason, CarryOns, carryOnWords, forAgent, helpersAtWork, isDue, isLimitRefusal, limitAcross, limitWait, rateLimitOf } from './CarryOns'
@@ -101,6 +102,8 @@ export interface HubOptions {
   searchWarmUpMs?: number
   /** Where the Claude accounts' registry and credential drawers live; `~/.codeside` when absent. */
   accountsDir?: string
+  /** How often the scenario queue looks for a turn when nothing is ending (tests shorten it). */
+  scenarioQueueBeatMs?: number
   /** How often and how long a sign-in in a terminal is waited for (tests shorten them). */
   accountPollMs?: number
   accountWaitMs?: number
@@ -316,6 +319,9 @@ export class SessionHub {
     this.scenarioConversations = new ScenarioConversations(accountsDir, options.cwd, () => runs.conversations())
     this.scenarios = new ScenarioDesk(new ScenarioStore(options.cwd, claudeHome(), options.log), runs, options.cwd, options.post, {
       conversations: this.scenarioConversations,
+      queue: new QueueStore(accountsDir, options.cwd, options.log),
+      notify: (title, body) => options.editor?.notify?.(`${title}: ${body}`),
+      queueBeatMs: options.scenarioQueueBeatMs,
       log: options.log,
       environment: (account) => this.accounts.variables(account),
       labelOf: (account) => {

@@ -571,6 +571,43 @@ describe('SessionHub', () => {
     expect(await waitFor(() => find('scenarioOutcome'))).toEqual({ type: 'scenarioOutcome', ok: false, code: 'runNotResumable' })
   })
 
+  it('runs queued scenarios one after another, stops on a failure and says so in the corner', async () => {
+    const said: string[] = []
+    const editor = { notify: (text: string) => said.push(text) } as unknown as HubOptions['editor']
+    make({ editor })
+    const save = (name: string, prompt: string): { id: string; scope: string } => {
+      posted.length = 0
+      hub!.handle({
+        type: 'scenarioSave',
+        scope: 'project',
+        scenario: { name, inputs: [], stages: [{ id: 'a', title: 'A', repeat: 1, untilDone: false, cards: [{ id: 'c', title: 'Card', prompt, slots: [], dod: '', after: '', model: '', effort: '', permissionMode: '' }] }] },
+      })
+      const saved = find('scenarioSaved')!.scenario as Message
+      return { id: str(saved.id), scope: str(saved.scope) }
+    }
+    const first = save('First', 'look around')
+    const failing = save('Failing', 'CANNOT do it')
+    const last = save('Last', 'look again')
+    posted.length = 0
+    for (const one of [first, failing, last]) hub!.handle({ type: 'scenarioQueue', ...one, inputs: {}, afterSuccess: true })
+
+    const queueOf = (m: Message) => m.queue as { waiting: { scenarioName: string }[]; held: boolean; heldName: string; runName: string }
+    const held = await waitFor(() => find('scenarioQueue', (m) => queueOf(m).held), 30_000)
+    expect(queueOf(held)).toMatchObject({ heldName: 'Failing', waiting: [{ scenarioName: 'Last' }] })
+    const started = all('scenarioStarted')
+    expect(started).toHaveLength(2)
+    expect(started.every((m) => m.scheduled === true)).toBe(true)
+    expect(said.some((line) => line.startsWith('First') && line.endsWith(': finished'))).toBe(true)
+    expect(said).toContain('Scenario queue: Stopped: Failing did not finish. Nothing after it will start.')
+
+    hub!.handle({ type: 'scenarioQueueGoOn' })
+    await waitFor(() => all('scenarioStarted').length === 3 || undefined, 10_000)
+    await waitFor(() => find('scenarioQueue', (m) => queueOf(m).waiting.length === 0 && queueOf(m).runName === 'Last'), 10_000)
+
+    hub!.handle({ type: 'scenarioQueue', id: 'gone', scope: 'project', inputs: {}, afterSuccess: true })
+    expect(find('scenarioOutcome')).toEqual({ type: 'scenarioOutcome', ok: false, code: 'scenarioGone' })
+  }, 60_000)
+
   it("passes the person's words to a run's main thread, and says when the run is over", async () => {
     make()
     hub!.handle({
