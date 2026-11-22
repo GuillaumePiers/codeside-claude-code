@@ -1798,6 +1798,11 @@ type ShellMessageBody =
       wholeLines: boolean
     }
   /**
+   * Codeside: text for the input field of the tab on screen, added after what is already there - the problems
+   * VSCode reports in a file ("Fix with Codeside"), to be read and sent by the person.
+   */
+  | { type: 'fieldText'; text: string }
+  /**
    * A conversation's process died on its own, not at our request. The panel is obliged to close
    * everything that was "running" at that moment - otherwise it hangs like that forever.
    */

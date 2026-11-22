@@ -3,6 +3,7 @@ import * as vscode from 'vscode'
 import { type EditorSnapshot, MAX_SELECTION_CHARS } from './core/EditorContext'
 import { SessionHub } from './core/SessionHub'
 import type { PanelKeyName } from './core/PanelKeys'
+import type { Problem } from './core/Problems'
 import { StatusBar } from './StatusBar'
 import { TurnDiffs } from './TurnDiffs'
 
@@ -223,6 +224,13 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     if (picked.length === 0) return
     await vscode.commands.executeCommand(`${PanelViewProvider.viewId}.focus`)
     this.hub?.addPaths(picked.map((one) => one.fsPath))
+  }
+
+  /** "Fix with Codeside": the problems, as the light bulb handed them over, in the input field. */
+  async fixProblems(uri: vscode.Uri, problems: Problem[]): Promise<void> {
+    if (uri?.scheme !== 'file' || !Array.isArray(problems)) return
+    await vscode.commands.executeCommand(`${PanelViewProvider.viewId}.focus`)
+    this.hub?.sendProblems(uri.fsPath, problems)
   }
 
   panelKey(command: PanelKeyName): void {

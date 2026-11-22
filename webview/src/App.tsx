@@ -3583,6 +3583,11 @@ export const App = () => {
             addToDraft({ kind: 'chip', chip: referenceChip(message) })
             setFocusToken((current) => current + 1)
             break
+
+          case 'fieldText':
+            addToDraft({ kind: 'text', value: message.text })
+            setFocusToken((current) => current + 1)
+            break
         }
       }),
     [],

@@ -799,6 +799,26 @@ describe('SessionHub', () => {
     expect(all('picked')).toEqual([{ type: 'picked', kind: 'file', value: outside }])
   })
 
+  it('puts the problems of a file in the field: the lines for one, the file for several', async () => {
+    const file = path.join(project, 'src', 'a.ts')
+    const problem = { line: 12, column: 5, endLine: 13, severity: 'error' as const, code: 'TS2322', source: 'ts', message: 'Bad type.' }
+    make()
+    hub!.sendProblems(file, [problem])
+    expect(find('fieldText')).toBeUndefined()
+    hub!.handle({ type: 'ready' })
+    await waitFor(() => find('fieldText'))
+    expect(find('selection')).toEqual({ type: 'selection', path: path.join('src', 'a.ts'), startLine: 12, startColumn: 1, endLine: 13, endColumn: 1, wholeLines: true })
+    expect(find('fieldText')).toEqual({ type: 'fieldText', text: 'Fix this problem: error TS2322 (ts): Bad type.' })
+    expect(posted.indexOf(find('selection')!)).toBeLessThan(posted.indexOf(find('fieldText')!))
+
+    posted = []
+    hub!.sendProblems(file, [problem, { ...problem, line: 2, severity: 'warning' }])
+    expect(find('picked')).toEqual({ type: 'picked', kind: 'file', value: path.join('src', 'a.ts') })
+    expect(find('fieldText')?.text).toContain('- L2:5 warning TS2322')
+    hub!.sendProblems(file, [])
+    expect(all('fieldText')).toHaveLength(1)
+  })
+
   it('refuses a control request it does not know rather than leave the CLI waiting', async () => {
     make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'unknown control' })
     const reply = await waitFor(() => find('agent', (m) => (m.event as Message).type === 'assistant'))

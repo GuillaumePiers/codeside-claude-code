@@ -53,6 +53,7 @@ import { TranscriptTokens, millions } from './stats/TranscriptTokens'
 import { type EditorSnapshot, descriptor, reminder } from './EditorContext'
 import { Settings, type SettingsStore } from './Settings'
 import { kindOfPath } from '../../webview/src/feed/reference'
+import { type Problem, problemsText } from './Problems'
 import { type RunFacts, type StatusSummary, type TabFacts, statusSummary } from './StatusSummary'
 import {
   ASK_DISMISSED,
@@ -482,8 +483,7 @@ export class SessionHub {
   addPaths(paths: string[]): void {
     const picked = paths.flatMap((given) => {
       const full = path.resolve(this.options.cwd, given)
-      const inside = path.relative(this.options.cwd, full)
-      const value = inside && !inside.startsWith('..') && !path.isAbsolute(inside) ? inside : full
+      const value = this.fieldPath(full)
       try {
         return [{ type: 'picked', kind: fs.statSync(full).isDirectory() ? 'dir' : kindOfPath(value), value }]
       } catch {
@@ -491,6 +491,27 @@ export class SessionHub {
       }
     })
     if (picked.length > 0) this.toField(picked)
+  }
+
+  /**
+   * "Fix with Codeside": the problems VSCode reports in a file, put in the input field to be read before sending -
+   * the lines they stand on as a chip for one, the file for several, then what they say.
+   */
+  sendProblems(file: string, problems: Problem[]): void {
+    if (problems.length === 0) return
+    const value = this.fieldPath(path.resolve(this.options.cwd, file))
+    const [one] = problems
+    const chip =
+      problems.length === 1 && one
+        ? { type: 'selection', path: value, startLine: one.line, startColumn: 1, endLine: Math.max(one.endLine, one.line), endColumn: 1, wholeLines: true }
+        : { type: 'picked', kind: 'file', value }
+    this.toField([chip, { type: 'fieldText', text: problemsText(problems, this.panelLanguage()) }])
+  }
+
+  /** A path as the input field names it: from the project's root when inside it, in full otherwise. */
+  private fieldPath(full: string): string {
+    const inside = path.relative(this.options.cwd, full)
+    return inside && !inside.startsWith('..') && !path.isAbsolute(inside) ? inside : full
   }
 
   private toField(messages: Record<string, unknown>[]): void {

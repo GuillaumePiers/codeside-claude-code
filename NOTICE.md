@@ -31,6 +31,8 @@ whose copyright and license notices are kept unchanged. The interface in
 - `webview/src/components/items/ChangesRow.tsx` and its new test, `webview/src/hooks/useOpenFile.ts`,
   `webview/src/App.tsx`, `webview/src/protocol.ts`, `webview/src/i18n/*.ts`: a button on each row of a
   turn's changed files opens the file in VSCode's diff against what it read before the turn (`openDiff`).
+- `webview/src/App.tsx`, `webview/src/protocol.ts`: a `fieldText` message adds text to the input field of the
+  tab on screen (the problems VSCode reports, from "Fix with Codeside").
 
 The VSCode extension in `src/` is new code replacing the original Kotlin
 JetBrains shell.
