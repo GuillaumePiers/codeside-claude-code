@@ -123,6 +123,33 @@ if (args[0] === '-p') {
       if (names[key]) config[names[key]] = value === 'true' ? true : value === 'false' ? false : value
       fs.writeFileSync(file, JSON.stringify(config))
       out(`Set ${key} to ${value}`)
+    } else if (input.includes('<<<DESCRIPTION\n')) {
+      // A scenario written from a description: the model, the effort and whether it was told about the skills, echoed in the name.
+      const description = input.split('<<<DESCRIPTION\n')[1]?.split('\nDESCRIPTION>>>')[0] ?? ''
+      if (description.includes('hang')) {
+        setInterval(() => {}, 1_000)
+        return
+      }
+      if (description.includes('refuse')) {
+        out({ type: 'result', is_error: true, result: 'Not logged in' })
+        process.exit(0)
+      }
+      const given = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : 'none')
+      const model = given('--model')
+      const effort = given('--effort')
+      const scenario = {
+        name: `${description} (${model}/${effort}${input.includes('- /fake-skill - PERSON ONLY') ? '/skills' : ''})`,
+        briefing: 'Do it well.',
+        permissionMode: 'acceptEdits',
+        onQuestion: 'nonsense',
+        retries: 99,
+        inputs: [{ name: 'ticket', label: 'Ticket', required: true }, { name: 'bad name', label: 'Bad' }],
+        stages: [
+          { title: 'Work', repeat: 3, untilDone: true, cards: [{ title: 'Do', prompt: 'Work on [[ticket]] with [[plan]].', slots: [{ name: 'plan', description: 'the plan' }], dod: 'done', after: '' }] },
+          { title: 'Empty', cards: [] },
+        ],
+      }
+      out({ type: 'result', is_error: false, result: `Here it is:\n${JSON.stringify(scenario)}` })
     } else if (args.includes('Grep')) {
       // The model's search, inside the corpus: steps, then the hits whose text holds the request.
       const request = input.split('<<<REQUEST\n')[1]?.split('\nREQUEST>>>')[0] ?? ''

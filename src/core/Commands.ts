@@ -17,18 +17,23 @@ export interface CommandHint {
 
 const MAX_COMMANDS = 500
 
-const frontmatter = (file: string): CommandHint => {
+/** The frontmatter fields of a command or skill file, by name; empty when there is none. */
+export const frontmatterOf = (file: string): ((name: string) => string) => {
   let text: string
   try {
     text = fs.readFileSync(file, 'utf8')
   } catch {
-    return { description: '', argumentHint: '' }
+    text = ''
   }
   const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? ''
-  const field = (name: string): string => {
+  return (name: string): string => {
     const match = new RegExp(`^${name}:\\s*(.*)$`, 'm').exec(block)
     return (match?.[1] ?? '').trim().replace(/^(['"])(.*)\1$/, '$2')
   }
+}
+
+const frontmatter = (file: string): CommandHint => {
+  const field = frontmatterOf(file)
   return { description: field('description'), argumentHint: field('argument-hint') }
 }
 
@@ -66,7 +71,7 @@ const skillsIn = (dir: string, prefix: string, into: Map<string, string>): void 
 }
 
 /** Installed plugins' folders, from the CLI's own registry; empty when it cannot be read. */
-const pluginFolders = (home: string): { name: string; installPath: string }[] => {
+export const pluginFolders = (home: string): { name: string; installPath: string }[] => {
   try {
     const registry = JSON.parse(fs.readFileSync(path.join(home, 'plugins', 'installed_plugins.json'), 'utf8')) as {
       plugins?: Record<string, unknown>
@@ -83,6 +88,13 @@ const pluginFolders = (home: string): { name: string; installPath: string }[] =>
 }
 
 export const scanCommands = (workingDirectory: string): Record<string, CommandHint> => {
+  const hints: Record<string, CommandHint> = {}
+  for (const [id, file] of commandFiles(workingDirectory)) hints[id] = frontmatter(file)
+  return hints
+}
+
+/** Every command and skill found, by name, with the file it is written in - in the order the CLI prefers them. */
+export const commandFiles = (workingDirectory: string): Map<string, string> => {
   const home = claudeHome()
   const found = new Map<string, string>()
   // The project's own first: a command defined there wins over a personal one of the same name.
@@ -94,7 +106,5 @@ export const scanCommands = (workingDirectory: string): Record<string, CommandHi
     commandsIn(path.join(plugin.installPath, 'commands'), `${plugin.name}:`, found)
     skillsIn(path.join(plugin.installPath, 'skills'), `${plugin.name}:`, found)
   }
-  const hints: Record<string, CommandHint> = {}
-  for (const [id, file] of found) hints[id] = frontmatter(file)
-  return hints
+  return found
 }

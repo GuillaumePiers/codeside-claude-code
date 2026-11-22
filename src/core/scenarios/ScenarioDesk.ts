@@ -1,9 +1,14 @@
 import type { Scenario, ScenarioQueueState, ScenarioQueued, ScenarioSchedule } from '../../../webview/src/protocol'
 import { cardRuns, missingInputs, runnable } from '../../../webview/src/scenarios/rules'
-import { readPage, transcriptFile } from '../History'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import { commandFiles, frontmatterOf, pluginFolders } from '../Commands'
+import { claudeHome, readPage, transcriptFile } from '../History'
+import { AiRuns } from '../search/AiRuns'
 import type { RunStore } from './RunStore'
 import type { ScenarioConversations } from './ScenarioConversations'
 import * as QueueRules from './QueueRules'
+import { type SkillRule, writeScenario } from './ScenarioAuthor'
 import type { QueueStore } from './QueueStore'
 import { type EngineLaunch, ScenarioEngine, carryOnPoint } from './ScenarioEngine'
 import { type StoredRun, finished, summarise } from './ScenarioRun'
@@ -29,7 +34,14 @@ const SCHEDULE_TITLE = 'Scheduled scenario'
 /** What a run's start needs from the hub: how to raise its processes on which account, or why it cannot. */
 export type LaunchAnswer = { launch: EngineLaunch; account: string } | { refused: string }
 
+/** What writing a scenario needs from the hub: the CLI, the account and the model, or why it cannot. */
+export type AuthorAnswer =
+  | { executable: string; env: Record<string, string>; model: string; effort: string; settingSources?: string }
+  | { refused: string }
+
 export interface ScenarioDeskOptions {
+  /** How a model is raised to write a scenario; without it a draft is refused. */
+  author?: () => AuthorAnswer
   launch: () => Promise<LaunchAnswer>
   /** Another account's environment, for a run that follows the person's choice; undefined when it will not resolve. */
   environment: (account: string) => Record<string, string> | undefined
@@ -83,6 +95,31 @@ export const answerLabel = (inputs: Record<string, string>, chars: number): stri
   return (/^\d+$/.test(last) && parts.length > 1 ? `${parts[parts.length - 2]}/${last}` : last).slice(0, chars)
 }
 
+const ERROR_LIMIT = 160
+const shortError = (message: string): string => {
+  const line = message.split('\n').map((l) => l.trim()).find((l) => l) ?? 'The scenario could not be written.'
+  return line.length > ERROR_LIMIT ? `${line.slice(0, ERROR_LIMIT)}…` : line
+}
+
+const yes = (value: string): boolean => ['true', 'yes'].includes(value.trim().toLowerCase())
+const no = (value: string): boolean => ['false', 'no'].includes(value.trim().toLowerCase())
+
+/** Every skill and command found here, with the door it is called through, for the writer of a scenario. */
+export const skillRules = (workingDirectory: string): Map<string, SkillRule> => {
+  const rules = new Map<string, SkillRule>()
+  for (const [name, file] of commandFiles(workingDirectory)) {
+    const field = frontmatterOf(file)
+    rules.set(name, {
+      description: field('description'),
+      argumentHint: field('argument-hint'),
+      modelInvocable: !yes(field('disable-model-invocation')),
+      userInvocable: !no(field('user-invocable')),
+      file,
+    })
+  }
+  return rules
+}
+
 const clockOf = (at: number): string => {
   const time = new Date(at)
   return [time.getHours(), time.getMinutes(), time.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':')
@@ -99,6 +136,8 @@ export class ScenarioDesk {
   private beat?: NodeJS.Timeout
   private clock?: NodeJS.Timeout
   private lastLive = 0
+  /** The scenarios a model is writing now, so that Cancel means something. */
+  private readonly drafts = new AiRuns<() => void>((stop) => stop())
   /** Runs the queue has written down and is raising, not live yet. */
   private readonly raising = new Set<string>()
 
@@ -131,6 +170,7 @@ export class ScenarioDesk {
     this.beat = undefined
     if (this.clock) clearInterval(this.clock)
     this.clock = undefined
+    this.drafts.stopAll()
   }
 
   /** True when the message was the scenarios'. */
@@ -184,6 +224,12 @@ export class ScenarioDesk {
         return true
       case 'scenarioQueueClear':
         this.editQueue(QueueRules.clear)
+        return true
+      case 'scenarioDraft':
+        void this.draft(str(message.id), str(message.description))
+        return true
+      case 'scenarioDraftCancel':
+        this.drafts.cancel(str(message.id))
         return true
       case 'scenarioSchedule':
         this.schedule(message)
@@ -547,6 +593,51 @@ export class ScenarioDesk {
     const record = this.runs.read(queue.runId)
     if (!record) return QueueRules.OUTCOME_UNKNOWN
     return finished(record.state) ? record.state : QueueRules.OUTCOME_GOING
+  }
+
+  // --- Written by a model --------------------------------------------------------------------------------
+
+  /** A scenario written from a description, handed back as a draft: nothing is saved here. */
+  private async draft(id: string, description: string): Promise<void> {
+    if (!id) return
+    this.drafts.asked(id)
+    const drafted = (body: Record<string, unknown>): void => {
+      if (!this.drafts.finished(id)) this.post({ type: 'scenarioDrafted', id, ...body })
+    }
+    const answer = this.options.author?.() ?? { refused: 'Scenarios cannot be written here.' }
+    if ('refused' in answer) return drafted({ error: answer.refused })
+    const home = claudeHome()
+    const plugins = pluginFolders(home).map((plugin) => plugin.installPath)
+    const readable = [path.join(home, 'skills'), path.join(home, 'commands'), ...plugins].filter((directory, at, all) => {
+      try {
+        return all.indexOf(directory) === at && fs.statSync(directory).isDirectory()
+      } catch {
+        return false
+      }
+    })
+    // Taken back before anything was raised: never started, never paid for.
+    if (this.drafts.isCancelled(id)) {
+      this.drafts.finished(id)
+      return
+    }
+    await writeScenario({
+      executable: answer.executable,
+      cwd: this.cwd,
+      description,
+      scope: this.store.projectDirectory() !== undefined ? 'project' : 'user',
+      model: answer.model,
+      effort: answer.effort,
+      skills: skillRules(this.cwd),
+      readable,
+      settingSources: answer.settingSources,
+      env: answer.env,
+      onStarted: (stop) => this.drafts.started(id, stop),
+      onError: (error) => {
+        this.options.log(`scenarios: a scenario could not be written: ${error}`)
+        drafted({ error: shortError(error) })
+      },
+      onResult: (scenario) => drafted({ scenario }),
+    })
   }
 
   // --- The hours ----------------------------------------------------------------------------------------

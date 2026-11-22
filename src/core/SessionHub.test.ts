@@ -5,6 +5,7 @@ import { fakeClaude, tempDir, waitFor, writeJsonl } from './__fixtures__/fakeCla
 import { runCli } from './CliHelp'
 import { slugFor } from './History'
 import { RunStore } from './scenarios/RunStore'
+import type { Scenario } from '../../webview/src/protocol'
 import { projectKey } from './scenarios/RunStore'
 import { type HubOptions, type SavedTabs, SessionHub } from './SessionHub'
 import type { SettingsData } from './Settings'
@@ -571,6 +572,31 @@ describe('SessionHub', () => {
     hub!.handle({ type: 'scenarioContinue', runId: failing })
     expect(await waitFor(() => find('scenarioOutcome'))).toEqual({ type: 'scenarioOutcome', ok: false, code: 'runNotResumable' })
   })
+
+  it('writes a scenario from a description as a draft, says why when it cannot, and drops a cancelled one', async () => {
+    const skill = path.join(project, '.claude', 'skills', 'fake-skill')
+    fs.mkdirSync(skill, { recursive: true })
+    fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\ndescription: A skill\ndisable-model-invocation: true\n---\nBody')
+    make()
+    hub!.handle({ type: 'scenarioDraft', id: 'd1', description: 'review the code' })
+    const drafted = await waitFor(() => find('scenarioDrafted', (m) => m.id === 'd1'), 10_000)
+    const scenario = drafted.scenario as Scenario
+    expect(scenario.name).toContain('review the code')
+    expect(scenario.name).toContain('/skills)')
+    expect(scenario).toMatchObject({ id: '', scope: 'project', head: { onQuestion: 'head', retries: 5 } })
+    expect(scenario.stages).toHaveLength(1)
+    expect(scenario.stages[0].cards[0].prompt).toBe('Work on {{ticket}} with [[plan]].')
+    expect(fs.existsSync(path.join(project, '.claude', 'scenarios'))).toBe(false)
+
+    hub!.handle({ type: 'scenarioDraft', id: 'd2', description: 'refuse please' })
+    expect(await waitFor(() => find('scenarioDrafted', (m) => m.id === 'd2'), 10_000)).toEqual({ type: 'scenarioDrafted', id: 'd2', error: 'Not logged in' })
+
+    hub!.handle({ type: 'scenarioDraft', id: 'd3', description: 'hang forever' })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    hub!.handle({ type: 'scenarioDraftCancel', id: 'd3' })
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(find('scenarioDrafted', (m) => m.id === 'd3')).toBeUndefined()
+  }, 30_000)
 
   it('starts a scheduled scenario once when its hour comes, and drops a single hour that ran', async () => {
     make({ scenarioClockMs: 100 })

@@ -323,6 +323,18 @@ export class SessionHub {
       queue: new QueueStore(accountsDir, options.cwd, options.log),
       notify: (title, body) => options.editor?.notify?.(`${title}: ${body}`),
       schedules: new ScheduleStore(accountsDir, options.cwd, options.log),
+      author: () => {
+        // Billed where the scenarios themselves run: the account in use.
+        const env = this.accounts.variables(this.accounts.current())
+        if (!env) return { refused: 'The Claude account in use cannot be reached.' }
+        return {
+          executable: this.executable,
+          env,
+          model: this.settings.starting.model ?? '',
+          effort: this.settings.starting.effort ?? '',
+          settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
+        }
+      },
       clockMs: options.scenarioClockMs,
       log: options.log,
       environment: (account) => this.accounts.variables(account),
