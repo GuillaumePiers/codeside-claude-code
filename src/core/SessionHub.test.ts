@@ -5,6 +5,7 @@ import { fakeClaude, tempDir, waitFor, writeJsonl } from './__fixtures__/fakeCla
 import { runCli } from './CliHelp'
 import { slugFor } from './History'
 import { RunStore } from './scenarios/RunStore'
+import { projectKey } from './scenarios/RunStore'
 import { type HubOptions, type SavedTabs, SessionHub } from './SessionHub'
 import type { SettingsData } from './Settings'
 
@@ -453,7 +454,7 @@ describe('SessionHub', () => {
   it('keeps the scenarios on their shelves and answers the screen', () => {
     make()
     hub!.handle({ type: 'scenarios' })
-    expect(find('scenarios')).toEqual({ type: 'scenarios', scenarios: [], runs: [], schedules: [], canShare: true })
+    expect(find('scenarios')).toEqual({ type: 'scenarios', scenarios: [], runs: [], schedules: [], schedulesUnread: false, canShare: true })
 
     hub!.handle({ type: 'scenarioSave', scope: 'project', scenario: { name: 'Round', stages: [], inputs: [] } })
     const saved = find('scenarioSaved')!.scenario as Message
@@ -570,6 +571,32 @@ describe('SessionHub', () => {
     hub!.handle({ type: 'scenarioContinue', runId: failing })
     expect(await waitFor(() => find('scenarioOutcome'))).toEqual({ type: 'scenarioOutcome', ok: false, code: 'runNotResumable' })
   })
+
+  it('starts a scheduled scenario once when its hour comes, and drops a single hour that ran', async () => {
+    make({ scenarioClockMs: 100 })
+    hub!.handle({
+      type: 'scenarioSave',
+      scope: 'project',
+      scenario: { name: 'Morning', inputs: [], stages: [{ id: 'a', title: 'A', repeat: 1, untilDone: false, cards: [{ id: 'c', title: 'Card', prompt: 'look around', slots: [], dod: '', after: '', model: '', effort: '', permissionMode: '' }] }] },
+    })
+    const saved = find('scenarioSaved')!.scenario as Message
+    hub!.handle({ type: 'scenarioSchedule', scenarioId: str(saved.id), scope: 'project', scheduleId: '', at: 0, repeat: 'once', weekday: 1, inputs: {} })
+    const listed = await waitFor(() => find('scenarios', (m) => (m.schedules as unknown[]).length === 1))
+    const [hour] = listed.schedules as { id: string; nextAt: number }[]
+    expect(hour.nextAt).toBeGreaterThan(Date.now())
+
+    const file = path.join(home, 'codeside', 'scenario-schedules', projectKey(project), 'schedules.json')
+    const stored = JSON.parse(fs.readFileSync(file, 'utf8')) as { nextAt: number }[]
+    stored[0].nextAt = Date.now() - 1_000
+    fs.writeFileSync(file, JSON.stringify(stored))
+
+    const started = await waitFor(() => find('scenarioStarted'), 10_000)
+    expect(started.scheduled).toBe(true)
+    const run = await waitFor(() => find('scenarioRun', (m) => (m.run as Message).state === 'done'), 20_000)
+    expect((run.run as Message).runFrom).toBe(hour.id)
+    expect(all('scenarioStarted')).toHaveLength(1)
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual([])
+  }, 40_000)
 
   it('runs queued scenarios one after another, stops on a failure and says so in the corner', async () => {
     const said: string[] = []

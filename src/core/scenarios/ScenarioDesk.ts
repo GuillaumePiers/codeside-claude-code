@@ -1,4 +1,4 @@
-import type { Scenario, ScenarioQueueState, ScenarioQueued } from '../../../webview/src/protocol'
+import type { Scenario, ScenarioQueueState, ScenarioQueued, ScenarioSchedule } from '../../../webview/src/protocol'
 import { cardRuns, missingInputs, runnable } from '../../../webview/src/scenarios/rules'
 import { readPage, transcriptFile } from '../History'
 import type { RunStore } from './RunStore'
@@ -7,6 +7,8 @@ import * as QueueRules from './QueueRules'
 import type { QueueStore } from './QueueStore'
 import { type EngineLaunch, ScenarioEngine, carryOnPoint } from './ScenarioEngine'
 import { type StoredRun, finished, summarise } from './ScenarioRun'
+import * as Hours from './ScheduleRules'
+import type { ScheduleStore } from './ScheduleStore'
 import { ScenarioStore, newId, normalizeScope } from './ScenarioStore'
 
 type Message = Record<string, unknown>
@@ -17,11 +19,12 @@ const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 const REDRAW_MS = 250
 const WRITE_MS = 2_000
 const LIVE_MS = 1_000
-/** The queue's own beat, for when nothing is ending: a window just opened with turns waiting, one closed mid-run. */
-const QUEUE_BEAT_MS = 30_000
+/** The scheduled hours' clock, and the queue's own beat for when nothing is ending. */
+const CLOCK_MS = 30_000
 /** How much of a run's first answer names it in a notification. */
 const MARK_CHARS = 40
 const QUEUE_TITLE = 'Scenario queue'
+const SCHEDULE_TITLE = 'Scheduled scenario'
 
 /** What a run's start needs from the hub: how to raise its processes on which account, or why it cannot. */
 export type LaunchAnswer = { launch: EngineLaunch; account: string } | { refused: string }
@@ -34,9 +37,12 @@ export interface ScenarioDeskOptions {
   conversations: ScenarioConversations
   /** The project's queue; without it the queue messages are refused. */
   queue?: QueueStore
+  /** The project's scheduled hours; without them the schedule messages are refused. */
+  schedules?: ScheduleStore
   /** A word in the editor's own corner, for a run nobody may be looking at. */
   notify?: (title: string, body: string) => void
-  queueBeatMs?: number
+  clockMs?: number
+  now?: () => number
   log: (line: string) => void
 }
 
@@ -91,7 +97,7 @@ export class ScenarioDesk {
   private repaired = false
   private readonly live = new Map<string, Live>()
   private beat?: NodeJS.Timeout
-  private queueBeat?: NodeJS.Timeout
+  private clock?: NodeJS.Timeout
   private lastLive = 0
   /** Runs the queue has written down and is raising, not live yet. */
   private readonly raising = new Set<string>()
@@ -105,9 +111,9 @@ export class ScenarioDesk {
   ) {
     // Closed now rather than at the first look: the queue reads how the last run ended.
     this.repair()
-    if (options.queue) {
-      this.queueBeat = setInterval(() => void this.stepQueue(), options.queueBeatMs ?? QUEUE_BEAT_MS)
-      this.queueBeat.unref()
+    if (options.queue || options.schedules) {
+      this.clock = setInterval(() => void this.onClock(), options.clockMs ?? CLOCK_MS)
+      this.clock.unref()
     }
   }
 
@@ -123,8 +129,8 @@ export class ScenarioDesk {
     this.live.clear()
     if (this.beat) clearInterval(this.beat)
     this.beat = undefined
-    if (this.queueBeat) clearInterval(this.queueBeat)
-    this.queueBeat = undefined
+    if (this.clock) clearInterval(this.clock)
+    this.clock = undefined
   }
 
   /** True when the message was the scenarios'. */
@@ -179,6 +185,16 @@ export class ScenarioDesk {
       case 'scenarioQueueClear':
         this.editQueue(QueueRules.clear)
         return true
+      case 'scenarioSchedule':
+        this.schedule(message)
+        return true
+      case 'scenarioUnschedule': {
+        const hours = this.options.schedules
+        const gone = hours?.remove(str(message.scheduleId)) ?? false
+        this.sendList()
+        if (!gone) this.outcome('schedulesNotWritten')
+        return true
+      }
       case 'scenarioQueueGoOn':
         if (this.editQueue(QueueRules.letGo)) void this.stepQueue()
         return true
@@ -248,11 +264,14 @@ export class ScenarioDesk {
     this.repair()
     const project = this.store.shelf('project')
     const user = this.store.shelf('user')
+    // An hour of a deleted scenario goes with it; undefined is a file that could not be read, not "no hours".
+    const hours = this.options.schedules ? this.options.schedules.keepOnly(project, user) : []
     this.post({
       type: 'scenarios',
       scenarios: [...(project ?? []), ...(user ?? [])],
       runs: this.runs.summaries(),
-      schedules: [],
+      schedules: hours ?? [],
+      schedulesUnread: hours === undefined,
       // Whether there is a repository to put a shared scenario in at all.
       canShare: this.store.projectDirectory() !== undefined,
     })
@@ -295,7 +314,7 @@ export class ScenarioDesk {
   // --- Running ------------------------------------------------------------------------------------------
 
   private async start(id: string, scope: string, given: unknown): Promise<void> {
-    const refusal = await this.raise(id, scope, given, newId(), false)
+    const refusal = await this.raise(id, scope, given, newId(), '')
     if (refusal) this.outcome(refusal)
   }
 
@@ -311,7 +330,8 @@ export class ScenarioDesk {
   }
 
   /** Raise a run under the given id; the word for why not, or undefined once it is going. */
-  private async raise(id: string, scope: string, given: unknown, runId: string, scheduled: boolean): Promise<string | undefined> {
+  /** `from` is the scheduled hour it came from; `scheduled` when nobody pressed anything this second. */
+  private async raise(id: string, scope: string, given: unknown, runId: string, from: string, scheduled = from !== ''): Promise<string | undefined> {
     const checked = this.checked(id, scope, given)
     if (typeof checked === 'string') return checked
     const { scenario, values } = checked
@@ -327,7 +347,7 @@ export class ScenarioDesk {
       startedAt: Date.now(),
       finishedAt: 0,
       state: 'starting',
-      runFrom: '',
+      runFrom: from,
       inputs: answersOf(scenario, values),
       total: cardRuns(scenario),
       headConversationId: '',
@@ -492,7 +512,7 @@ export class ScenarioDesk {
     this.raising.add(runId)
     let refusal: string | undefined
     try {
-      refusal = await this.raise(entry.scenarioId, entry.scope, entry.inputs, runId, true)
+      refusal = await this.raise(entry.scenarioId, entry.scope, entry.inputs, runId, '', true)
     } catch (error) {
       refusal = 'crashed'
       this.options.log(`scenarios: a queued run would not start: ${String(error)}`)
@@ -527,6 +547,87 @@ export class ScenarioDesk {
     const record = this.runs.read(queue.runId)
     if (!record) return QueueRules.OUTCOME_UNKNOWN
     return finished(record.state) ? record.state : QueueRules.OUTCOME_GOING
+  }
+
+  // --- The hours ----------------------------------------------------------------------------------------
+
+  private now(): number {
+    return this.options.now?.() ?? Date.now()
+  }
+
+  /** Add an hour or change one; refused now, while somebody is looking, rather than when it comes. */
+  private schedule(message: Message): void {
+    const hours = this.options.schedules
+    if (!hours) return this.outcome('schedulesNotWritten')
+    const checked = this.checked(str(message.scenarioId), str(message.scope), message.inputs)
+    if (typeof checked === 'string') return this.outcome(checked)
+    const { scenario, values } = checked
+    const number = (value: unknown, fallback: number): number => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
+    const wanted: ScenarioSchedule = {
+      id: str(message.scheduleId),
+      scenarioId: scenario.id,
+      scope: scenario.scope,
+      at: Math.min(Math.max(Math.round(number(message.at, 0)), 0), 24 * 60 - 1),
+      repeat: Hours.normalizeRepeat(message.repeat),
+      weekday: Math.min(Math.max(Math.round(number(message.weekday, 1)), 1), 7),
+      inputs: answersOf(scenario, values),
+      nextAt: 0,
+      lastAt: 0,
+      missedAt: 0,
+    }
+    const kept = (hours.stored() ?? []).find((one) => one.id && one.id === wanted.id)
+    const stored = hours.put({ ...wanted, lastAt: kept?.lastAt ?? 0, missedAt: kept?.missedAt ?? 0, nextAt: Hours.next(wanted, this.now()) })
+    this.sendList()
+    if (!stored) this.outcome('schedulesNotWritten')
+  }
+
+  private ticking = false
+
+  private async onClock(): Promise<void> {
+    if (this.ticking) return
+    this.ticking = true
+    try {
+      await this.tickHours()
+      await this.stepQueue()
+    } catch (error) {
+      this.options.log(`scenarios: the clock stumbled: ${String(error)}`)
+    } finally {
+      this.ticking = false
+    }
+  }
+
+  /** Every hour that has come: taken in the file first (another window may take it), then raised or marked. */
+  private async tickHours(): Promise<void> {
+    const hours = this.options.schedules
+    if (!hours) return
+    const now = this.now()
+    let moved = false
+    for (const hour of hours.stored() ?? []) {
+      const dueAt = hour.nextAt
+      const ripe = Hours.due(hour, now)
+      if (!ripe && !Hours.missed(hour, now)) continue
+      if (!hours.claimHour(hour.id, dueAt, Hours.armed(hour, now))) continue
+      moved = true
+      // A run this very hour raised before may still stand on a question: then the hour is a miss, not a pile.
+      const busy = [...this.live.values()].some((holder) => holder.engine.run.runFrom === hour.id)
+      let refusal: string | undefined
+      if (!ripe) refusal = 'missed'
+      else if (busy) refusal = 'busy'
+      else {
+        try {
+          refusal = await this.raise(hour.scenarioId, hour.scope, hour.inputs, newId(), hour.id)
+        } catch (error) {
+          refusal = 'crashed'
+          this.options.log(`scenarios: a scheduled run would not start: ${String(error)}`)
+        }
+      }
+      hours.settle(hour.id, dueAt, now, refusal === undefined)
+      if (refusal && refusal !== 'missed') {
+        const name = this.store.find(hour.scenarioId, hour.scope)?.name ?? hour.scenarioId
+        this.announce(SCHEDULE_TITLE, refusal === 'busy' ? `${name} did not start: its previous scheduled run is still going.` : `${name} did not start (${refusal}).`)
+      }
+    }
+    if (moved) this.sendList()
   }
 
   // --- Notifications ------------------------------------------------------------------------------------
