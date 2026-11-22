@@ -1357,6 +1357,7 @@ export const zh: Dict = {
       fewer: '收起',
       files: (n) => `${n} 个文件`,
       revert: '撤销此文件的改动',
+      diff: '与本回合之前比较',
       revertAll: '全部撤销',
       reverting: '正在撤销…',
       restore: '恢复这些改动',

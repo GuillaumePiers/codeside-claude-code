@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { countsShown, projectRelative, totalOf } from '../../feed/changes'
 import type { ChangesItem, FileChange } from '../../feed/types'
-import { useMissingFiles, useOpenFile } from '../../hooks/useOpenFile'
+import { useMissingFiles, useOpenDiff, useOpenFile } from '../../hooks/useOpenFile'
 import { useT } from '../../i18n'
 import s from '../feed.module.css'
 import { pastMenu } from '../Menu'
@@ -93,6 +93,9 @@ export const ChangesRow = ({
     return () => window.clearTimeout(timer)
   }, [pressed])
 
+  const openDiff = useOpenDiff()
+  const diffSlot = openDiff !== null && item.files.some((file) => file.edits !== undefined)
+  // Also the files worth a diff: after a revert a file reads as it did before the turn, with nothing to compare.
   const revertable = (file: FileChange) => file.edits !== undefined && file.revert !== 'reverted'
   const restorable = (file: FileChange) => file.edits !== undefined && file.revert === 'reverted'
   // Counted with the rows still waiting, so the list's own buttons stay put while the IDE answers - they are
@@ -127,6 +130,7 @@ export const ChangesRow = ({
             <span className={s.changeAdded}>+{total.added}</span>
             <span className={s.changeRemoved}>−{total.removed}</span>
           </div>
+          {diffSlot ? <span className={s.changeRevertSlot} /> : null}
           {onRevert !== undefined ? <span className={s.changeRevertSlot} /> : null}
         </div>
       ) : null}
@@ -141,6 +145,8 @@ export const ChangesRow = ({
           })()}
           waiting={pendingOf(file) !== undefined}
           slot={onRevert !== undefined}
+          diffSlot={diffSlot}
+          onDiff={openDiff && revertable(file) ? () => openDiff(file.path, file.edits!) : undefined}
           onRevert={onRevert && revertable(file) ? () => act([file], false) : undefined}
           onRestore={onRevert && restorable(file) ? () => act([file], true) : undefined}
         />
@@ -186,6 +192,8 @@ const ChangedFile = ({
   pending,
   waiting,
   slot,
+  diffSlot,
+  onDiff,
   onRevert,
   onRestore,
 }: {
@@ -201,6 +209,9 @@ const ChangedFile = ({
   waiting: boolean
   /** The list has revert buttons: a row without one keeps its place, so the figures stand in one column. */
   slot: boolean
+  /** The list has diff buttons: as with [slot], a row without one keeps its place. */
+  diffSlot: boolean
+  onDiff?: () => void
   onRevert?: () => void
   onRestore?: () => void
 }) => {
@@ -281,6 +292,29 @@ const ChangedFile = ({
       ) : (
         <div className={rowClass}>{content}</div>
       )}
+      {onDiff ? (
+        <button
+          type="button"
+          className={s.changeRevert}
+          aria-label={`${t.feed.changes.diff}: ${shown}`}
+          data-tooltip={t.feed.changes.diff}
+          onClick={onDiff}
+        >
+          {/* Two sheets side by side, the IDE's diff in miniature. */}
+          <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
+            <path
+              d="M2.5 2.5h4.5v11H2.5zM9 2.5h4.5v11H9zM4 6h1.5M10.5 6h1.5M10.5 9h1.5M11.25 8.25v1.5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </button>
+      ) : diffSlot ? (
+        <span className={s.changeRevertSlot} />
+      ) : null}
       {button ? (
         <button
           type="button"

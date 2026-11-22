@@ -1369,6 +1369,7 @@ export const fr: Dict = {
       fewer: 'Afficher moins',
       files: (n) => (n === 1 ? '1 fichier' : `${n} fichiers`),
       revert: 'Annuler les changements de ce fichier',
+      diff: 'Comparer avec avant le tour',
       revertAll: 'Tout annuler',
       reverting: 'Annulation…',
       restore: 'Rétablir les changements',

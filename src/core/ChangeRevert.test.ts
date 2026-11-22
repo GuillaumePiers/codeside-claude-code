@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { tempDir } from './__fixtures__/fakeClaude'
-import { type Edit, applyToFile, bringBack, requestsOf, revert } from './ChangeRevert'
+import { type Edit, applyToFile, beforeTurn, bringBack, requestsOf, revert } from './ChangeRevert'
 
 const patch = (oldStart: number, newStart: number, ...lines: string[]): Edit => ({ kind: 'patch', hunks: [{ oldStart, newStart, lines }] })
 
@@ -34,6 +34,36 @@ describe('revert and bringBack', () => {
   it('keeps the end of the file as the hunk says', () => {
     const bare = patch(1, 1, ' a', '-b', '\\ No newline at end of file', '+b', '+c', '\\ No newline at end of file')
     expect(revert('a\nb\nc', [bare])).toEqual({ text: 'a\nb' })
+  })
+})
+
+describe('beforeTurn', () => {
+  const edits = [patch(1, 1, ' a', '-b', '+B', ' c')]
+
+  it('reads the file as it was before the turn, from the file as it is now', () => {
+    const file = path.join(tempDir(), 'f.txt')
+    fs.writeFileSync(file, 'new\na\nB\nc\n')
+    expect(beforeTurn(file, edits)).toEqual({ text: 'new\na\nb\nc\n', exists: true })
+    expect(fs.readFileSync(file, 'utf8')).toBe('new\na\nB\nc\n')
+  })
+
+  it('gives an empty file before a creation', () => {
+    const file = path.join(tempDir(), 'made.txt')
+    fs.writeFileSync(file, 'made\nmore\n')
+    expect(beforeTurn(file, [{ kind: 'create', content: 'made\n' }])).toEqual({ text: '', exists: true })
+  })
+
+  it('gives back a removed file, with nothing now beside it', () => {
+    const file = path.join(tempDir(), 'gone.txt')
+    expect(beforeTurn(file, [patch(1, 0, '-a', '-b'), { kind: 'remove' }])).toEqual({ text: 'a\nb\n', exists: false })
+  })
+
+  it('says when the file no longer holds the turn\'s lines, or is gone', () => {
+    const file = path.join(tempDir(), 'f.txt')
+    fs.writeFileSync(file, 'something else\n')
+    expect(beforeTurn(file, edits)).toBe('changed')
+    expect(beforeTurn(path.join(tempDir(), 'none.txt'), edits)).toBe('missing')
+    expect(beforeTurn('relative.txt', edits)).toBe('failed')
   })
 })
 

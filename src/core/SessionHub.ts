@@ -43,7 +43,7 @@ import {
   repositoryOverrides,
 } from './ClaudeSettings'
 import { listProjectFiles } from './Files'
-import { applyToFile, requestsOf } from './ChangeRevert'
+import { applyToFile, beforeTurn, requestsOf } from './ChangeRevert'
 import { type ClosedChat, ClosedTabs, chatKey, panelKey } from './ClosedTabs'
 import { Pictures, dataUrlOfFile, pictureInTranscript, saveDownload } from './Pictures'
 import { type Code, codeOf, codeOfError, detailOf, forPreview, isUuid, refusalOf, refusalOfError, waitsOnUnread } from './Rewind'
@@ -144,6 +144,8 @@ export interface HubOptions {
     /** The keyboard shortcuts editor, filtered down to the panel's own keys. */
     openKeymap?: () => void
     openFile: (filePath: string, line?: number, column?: number) => void
+    /** VSCode's diff: [before] on the left, the file itself on the right - or nothing, for a file that is gone. */
+    openDiff?: (filePath: string, before: string, exists: boolean) => void
     openExternal: (url: string) => void
     clipboardWrite: (text: string) => void
     /** Whether the person is not looking at the panel: VSCode's window is not in front or the panel is hidden. */
@@ -696,6 +698,9 @@ export class SessionHub {
         return
       case 'rewind':
         void this.rewind(sessionId, str(message.uuid), str(message.lastSeen), message.conversation === true, message.files === true)
+        return
+      case 'openDiff':
+        this.openDiff(message.path, message.edits)
         return
       case 'revertChanges':
         void this.revertChanges(sessionId, str(message.id), message.files, message.restore === true)
@@ -1727,6 +1732,25 @@ export class SessionHub {
   }
 
   /** A turn's changes put back in these files - or, with `restore`, made again - and how each went. */
+  private openDiff(rawPath: unknown, rawEdits: unknown): void {
+    const editor = this.options.editor
+    const [file] = requestsOf([{ path: rawPath, edits: rawEdits }])
+    if (!editor?.openDiff || !file) return
+    const target = path.resolve(this.options.cwd, file.path)
+    const before = beforeTurn(target, file.edits)
+    if (typeof before === 'object') {
+      editor.openDiff(target, before.text, before.exists)
+      return
+    }
+    const name = path.basename(target)
+    if (before === 'changed') {
+      editor.notify?.(`${name} no longer holds this turn's lines: opened as it is now`)
+      editor.openFile(target)
+    } else {
+      editor.notify?.(before === 'missing' ? `${name} is gone` : `${name} could not be read`)
+    }
+  }
+
   private async revertChanges(sessionId: string, id: string, raw: unknown, restore: boolean): Promise<void> {
     const files = requestsOf(raw)
     if (!id || files.length === 0) return

@@ -1142,6 +1142,25 @@ describe('SessionHub', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe('a\nB\nc\n')
   })
 
+  it('opens a diff of a turn\'s changes against the file, or says why not', () => {
+    const file = path.join(project, 'f.txt')
+    fs.writeFileSync(file, 'a\nB\nc\n')
+    const edits = [{ kind: 'patch', hunks: [{ oldStart: 1, newStart: 1, lines: [' a', '-b', '+B', ' c'] }] }]
+    const diffs: [string, string, boolean][] = []
+    const calls = { opened: [] as string[], notices: [] as string[] }
+    make({ editor: { ...editorStub(calls), openDiff: (target, before, exists) => diffs.push([target, before, exists]) } })
+    hub!.handle({ type: 'openDiff', path: 'f.txt', edits })
+    expect(diffs).toEqual([[file, 'a\nb\nc\n', true]])
+
+    fs.writeFileSync(file, 'other\n')
+    hub!.handle({ type: 'openDiff', path: 'f.txt', edits })
+    expect(calls.opened).toEqual([file])
+    hub!.handle({ type: 'openDiff', path: 'none.txt', edits })
+    hub!.handle({ type: 'openDiff', path: 'f.txt', edits: [{ kind: 'patch' }] })
+    expect(calls.notices).toEqual(["f.txt no longer holds this turn's lines: opened as it is now", 'none.txt is gone'])
+    expect(diffs).toHaveLength(1)
+  })
+
   it('reorders groups and the tabs inside a group', () => {
     make()
     for (const id of ['a', 'b', 'c']) hub!.handle({ type: 'newSession', sessionId: id, kind: 'main', title: id })

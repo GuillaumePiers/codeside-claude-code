@@ -1365,6 +1365,7 @@ export const es: Dict = {
       fewer: 'Mostrar menos',
       files: (n) => (n === 1 ? '1 archivo' : `${n} archivos`),
       revert: 'Revertir este archivo',
+      diff: 'Comparar con antes del turno',
       revertAll: 'Revertir todo',
       reverting: 'Revirtiendo…',
       restore: 'Recuperar los cambios',

@@ -3,6 +3,7 @@ import * as vscode from 'vscode'
 import { type EditorSnapshot, MAX_SELECTION_CHARS } from './core/EditorContext'
 import { SessionHub } from './core/SessionHub'
 import type { PanelKeyName } from './core/PanelKeys'
+import { TurnDiffs } from './TurnDiffs'
 
 /**
  * Hosts the original React interface (built into webview/dist) inside a VSCode side panel and
@@ -62,11 +63,14 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
   static readonly viewId = 'codeside.panel'
 
   private hub?: SessionHub
+  private readonly diffs = new TurnDiffs()
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly log: vscode.OutputChannel,
-  ) {}
+  ) {
+    context.subscriptions.push(this.diffs)
+  }
 
   resolveWebviewView(view: vscode.WebviewView): void {
     const dist = vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'dist')
@@ -148,6 +152,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
             .trim()
             .replace(/^['"]|['"]$/g, ''),
         openFile: (filePath, line, column) => void this.openFile(filePath, line, column),
+        openDiff: (filePath, before, exists) => void this.diffs.open(filePath, before, exists),
         openExternal: (url) => void vscode.env.openExternal(vscode.Uri.parse(url)),
         clipboardWrite: (text) => void vscode.env.clipboard.writeText(text),
         clipboardRead: () => Promise.resolve(vscode.env.clipboard.readText()),

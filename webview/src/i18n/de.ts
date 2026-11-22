@@ -1368,6 +1368,7 @@ export const de: Dict = {
       fewer: 'Weniger anzeigen',
       files: (n) => (n === 1 ? '1 Datei' : `${n} Dateien`),
       revert: 'Diese Datei zurücksetzen',
+      diff: 'Mit dem Stand vor dem Durchgang vergleichen',
       revertAll: 'Alle zurücksetzen',
       reverting: 'Wird zurückgesetzt…',
       restore: 'Änderungen wiederherstellen',
