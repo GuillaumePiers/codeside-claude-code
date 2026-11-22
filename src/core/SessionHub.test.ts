@@ -8,6 +8,7 @@ import { RunStore } from './scenarios/RunStore'
 import type { Scenario } from '../../webview/src/protocol'
 import { projectKey } from './scenarios/RunStore'
 import { type HubOptions, type SavedTabs, SessionHub } from './SessionHub'
+import type { StatusSummary } from './StatusSummary'
 import type { SettingsData } from './Settings'
 
 type Message = Record<string, unknown>
@@ -753,6 +754,24 @@ describe('SessionHub', () => {
     expect(find('permissionResolved')).toEqual({ type: 'permissionResolved', sessionId: 't1', id: 'perm-1', decision: 'deny' })
     const reply = await waitFor(() => find('agent', (m) => (m.event as Message).type === 'assistant'))
     expect((reply.event as { message: { content: { text: string }[] } }).message.content[0].text).toBe('permission: deny (The user declined.)')
+  })
+
+  it('tells the status bar what the tabs do, and puts a tab on screen from it', async () => {
+    const said: (StatusSummary | undefined)[] = []
+    make({ editor: { ...editorStub(), statusSummary: (summary) => said.push(summary) } })
+    hub!.handle({ type: 'newSession', sessionId: 't1', kind: 'main', title: 'Fix' })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'ask permission' })
+    await waitFor(() => find('permission'))
+    await waitFor(() => (said.at(-1)?.kind === 'waiting' ? true : undefined))
+    expect(said.at(-1)).toMatchObject({ text: '$(bell) Claude: 1 waiting for you', focus: 't1' })
+    expect(said.map((summary) => summary?.kind)).toContain('running')
+    hub!.handle({ type: 'permissionDecision', id: 'perm-1', decision: 'deny' })
+    await waitFor(() => (said.length > 0 && said.at(-1) === undefined ? true : undefined))
+
+    posted = []
+    hub!.showTab('t1')
+    hub!.showTab('none')
+    expect(all('activeTab')).toEqual([{ type: 'activeTab', sessionId: 't1' }])
   })
 
   it('refuses a control request it does not know rather than leave the CLI waiting', async () => {

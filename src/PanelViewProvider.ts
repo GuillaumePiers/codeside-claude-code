@@ -3,6 +3,7 @@ import * as vscode from 'vscode'
 import { type EditorSnapshot, MAX_SELECTION_CHARS } from './core/EditorContext'
 import { SessionHub } from './core/SessionHub'
 import type { PanelKeyName } from './core/PanelKeys'
+import { StatusBar } from './StatusBar'
 import { TurnDiffs } from './TurnDiffs'
 
 /**
@@ -64,12 +65,13 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
 
   private hub?: SessionHub
   private readonly diffs = new TurnDiffs()
+  private readonly statusBar = new StatusBar()
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly log: vscode.OutputChannel,
   ) {
-    context.subscriptions.push(this.diffs)
+    context.subscriptions.push(this.diffs, this.statusBar)
   }
 
   resolveWebviewView(view: vscode.WebviewView): void {
@@ -153,6 +155,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
             .replace(/^['"]|['"]$/g, ''),
         openFile: (filePath, line, column) => void this.openFile(filePath, line, column),
         openDiff: (filePath, before, exists) => void this.diffs.open(filePath, before, exists),
+        statusSummary: (summary) => this.statusBar.show(summary),
         openExternal: (url) => void vscode.env.openExternal(vscode.Uri.parse(url)),
         clipboardWrite: (text) => void vscode.env.clipboard.writeText(text),
         clipboardRead: () => Promise.resolve(vscode.env.clipboard.readText()),
@@ -193,6 +196,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
       themeListener.dispose()
       dockListener.dispose()
       hub.dispose()
+      this.statusBar.show(undefined)
     })
   }
 
@@ -205,6 +209,13 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
    * `@src/file.ts (L12:5-L18:30)`, so the agent reads the real file around them.
    */
   /** One of the panel's keys, pressed while the panel has the focus. */
+  /** The status bar's click: the panel, on the tab that waits for the person if there is one. */
+  async focusWaiting(): Promise<void> {
+    const focus = this.statusBar.focus
+    await vscode.commands.executeCommand(`${PanelViewProvider.viewId}.focus`)
+    if (focus) this.hub?.showTab(focus)
+  }
+
   panelKey(command: PanelKeyName): void {
     this.hub?.panelKey(command)
   }

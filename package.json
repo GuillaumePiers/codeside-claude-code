@@ -49,6 +49,10 @@
         "title": "Send Selection to Codeside"
       },
       {
+        "command": "codeside.focusWaiting",
+        "title": "Codeside: Show the Tab Waiting for You"
+      },
+      {
         "command": "codeside.nextTab",
         "title": "Codeside: Next Tab"
       },
@@ -92,6 +96,11 @@
           ],
           "default": "auto",
           "description": "Where the Codeside panel stands, so it draws its edge on the editor's side. VSCode does not tell a view where it was moved."
+        },
+        "codeside.statusBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show in the status bar what the Codeside tabs are doing: someone waited on, a usage limit, work going on."
         }
       }
     },

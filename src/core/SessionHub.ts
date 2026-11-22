@@ -52,6 +52,7 @@ import { StatsLedger } from './stats/StatsLedger'
 import { TranscriptTokens, millions } from './stats/TranscriptTokens'
 import { type EditorSnapshot, descriptor, reminder } from './EditorContext'
 import { Settings, type SettingsStore } from './Settings'
+import { type RunFacts, type StatusSummary, type TabFacts, statusSummary } from './StatusSummary'
 import {
   ASK_DISMISSED,
   ASK_TOOL,
@@ -146,6 +147,8 @@ export interface HubOptions {
     openFile: (filePath: string, line?: number, column?: number) => void
     /** VSCode's diff: [before] on the left, the file itself on the right - or nothing, for a file that is gone. */
     openDiff?: (filePath: string, before: string, exists: boolean) => void
+    /** The line in VSCode's status bar, said when it changes; undefined hides it (see StatusSummary.ts). */
+    statusSummary?: (summary: StatusSummary | undefined) => void
     openExternal: (url: string) => void
     clipboardWrite: (text: string) => void
     /** Whether the person is not looking at the panel: VSCode's window is not in front or the panel is hidden. */
@@ -314,8 +317,23 @@ export class SessionHub {
   private readonly shownWaits = new Map<string, number | undefined>()
   private carryOnTimer?: NodeJS.Timeout
   private disposed = false
+  /** The scenario runs going, as the last `scenarioLive` named them. */
+  private scenarioRuns: RunFacts[] = []
+  private shownStatus = 'null'
+  private statusQueued = false
+  private statusTimer?: NodeJS.Timeout
+  private readonly options: HubOptions
 
-  constructor(private readonly options: HubOptions) {
+  constructor(given: HubOptions) {
+    // Everything the page is told may change the status bar: it is worked out again after each message.
+    const options: HubOptions = {
+      ...given,
+      post: (message) => {
+        given.post(message)
+        this.statusMoved(message)
+      },
+    }
+    this.options = options
     this.settings = new Settings(options.store)
     const accountsDir = options.accountsDir ?? path.join(os.homedir(), '.codeside')
     const runs = new RunStore(accountsDir, options.cwd, options.log)
@@ -858,6 +876,7 @@ export class SessionHub {
     for (const move of this.moving.values()) clearTimeout(move.timer)
     this.moving.clear()
     if (this.carryOnTimer) clearTimeout(this.carryOnTimer)
+    clearTimeout(this.statusTimer)
     this.aiRuns.stopAll()
     for (const tab of this.tabs.values()) tab.process?.kill()
     this.tabs.clear()
@@ -2351,6 +2370,55 @@ export class SessionHub {
       this.scheduleCarryOns()
     }, Math.max(0, Math.min(next - Date.now(), 60_000)))
     this.carryOnTimer.unref()
+  }
+
+  /** A tab put on screen from outside the panel - the status bar's click. */
+  showTab(sessionId: string): void {
+    if (this.tabs.has(sessionId)) this.options.post({ type: 'activeTab', sessionId })
+  }
+
+  private statusMoved(message: unknown): void {
+    for (const one of Array.isArray(message) ? (message as unknown[]) : [message]) {
+      const live = one as { type?: unknown; runs?: unknown }
+      if (live?.type !== 'scenarioLive' || !Array.isArray(live.runs)) continue
+      this.scenarioRuns = (live.runs as { scenarioName?: unknown; state?: unknown }[]).map((run) => ({
+        name: str(run.scenarioName),
+        going: run.state === 'starting' || run.state === 'running',
+        blocked: run.state === 'blocked',
+      }))
+    }
+    if (this.statusQueued) return
+    this.statusQueued = true
+    queueMicrotask(() => {
+      this.statusQueued = false
+      this.refreshStatus()
+    })
+  }
+
+  private refreshStatus(): void {
+    const say = this.options.editor?.statusSummary
+    if (this.disposed || !say) return
+    const waiting = new Map<string, number>()
+    for (const pending of [this.permissions, this.plans, this.asks]) {
+      for (const { tab } of pending.values()) waiting.set(tab.id, (waiting.get(tab.id) ?? 0) + 1)
+    }
+    const now = Date.now()
+    const tabs: TabFacts[] = [...this.tabs.values()].map((tab) => {
+      const until = this.shownWaits.get(tab.id)
+      return { id: tab.id, title: tab.title, running: tab.status === 'running', waiting: waiting.get(tab.id) ?? 0, ...(until !== undefined ? { limitUntil: until } : {}) }
+    })
+    // A limit runs out without anybody saying so: the bar is looked at again just after.
+    clearTimeout(this.statusTimer)
+    const next = Math.min(...tabs.map((tab) => (tab.limitUntil !== undefined && tab.limitUntil > now ? tab.limitUntil : Infinity)))
+    if (next !== Infinity) {
+      this.statusTimer = setTimeout(() => this.refreshStatus(), Math.min(next - now + 1000, 60_000))
+      this.statusTimer.unref()
+    }
+    const summary = statusSummary(tabs, this.scenarioRuns, this.panelLanguage(), now)
+    const shown = JSON.stringify(summary ?? null)
+    if (shown === this.shownStatus) return
+    this.shownStatus = shown
+    say(summary)
   }
 
   /** The language the panel speaks: chosen in its settings, else the editor's. */

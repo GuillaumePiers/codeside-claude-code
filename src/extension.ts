@@ -1,5 +1,6 @@
 import * as vscode from 'vscode'
 import { PANEL_KEYS, PanelViewProvider } from './PanelViewProvider'
+import { FOCUS_COMMAND } from './StatusBar'
 
 /**
  * Entry point. VSCode calls activate() the first time the Codeside view is opened
@@ -17,6 +18,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('codeside.showLog', () => log.show()),
     vscode.commands.registerCommand('codeside.sendSelection', () => provider.sendSelection()),
+    vscode.commands.registerCommand(FOCUS_COMMAND, () => provider.focusWaiting()),
     // The panel's own keys: bound in package.json while the panel has the focus; the page knows what each does.
     ...PANEL_KEYS.map((command) => vscode.commands.registerCommand(`codeside.${command}`, () => provider.panelKey(command))),
     provider,
