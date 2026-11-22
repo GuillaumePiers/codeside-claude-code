@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -858,6 +859,33 @@ describe('SessionHub', () => {
     } finally {
       delete process.env.FAKE_CLAUDE_ARGS
     }
+  })
+
+  it('says what a turn did to the files before its result, Bash included', async () => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: project, stdio: 'ignore' })
+    git('init', '-q')
+    git('config', 'user.email', 'test@example.com')
+    git('config', 'user.name', 'Test')
+    fs.writeFileSync(path.join(project, 'a.txt'), 'old\n')
+    git('add', '.')
+    git('commit', '-q', '-m', 'start')
+
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'BASH-WRITE a.txt new' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    const agent = posted.filter((m) => m.type === 'agent').map((m) => m.event as Message)
+    const settled = agent.findIndex((event) => event.type === 'files_settled')
+    expect(settled).toBeGreaterThan(-1)
+    expect(settled).toBeLessThan(agent.findIndex((event) => event.type === 'result'))
+    expect(agent[settled]).toEqual({
+      type: 'files_settled',
+      turn: find('promptEcho')!.uuid,
+      files: [{ path: path.join(project, 'a.txt'), added: 1, removed: 1, edits: [{ kind: 'patch', hunks: [{ oldStart: 1, newStart: 1, lines: ['-old', '+new'] }] }] }],
+    })
+
+    posted = []
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: 'nothing to change' })
+    await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    expect(find('agent', (m) => (m.event as Message).type === 'files_settled')).toBeUndefined()
   })
 
   it('refuses a control request it does not know rather than leave the CLI waiting', async () => {

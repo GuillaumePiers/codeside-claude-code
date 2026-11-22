@@ -56,6 +56,7 @@ import { kindOfPath } from '../../webview/src/feed/reference'
 import { type Problem, problemsText } from './Problems'
 import { terminalBlock } from './TerminalText'
 import { type SleepFacts, dueToSleep, sleepMinutes } from './IdleSleep'
+import { type Snapshot, footprint, takeSnapshot } from './TurnFootprint'
 import { type RunFacts, type StatusSummary, type TabFacts, statusSummary } from './StatusSummary'
 import {
   ASK_DISMISSED,
@@ -332,6 +333,10 @@ export class SessionHub {
   /** The last thing heard or done in each tab, for letting idle processes go. */
   private readonly lastActive = new Map<string, number>()
   private readonly sleepTimer: NodeJS.Timeout
+  /** The project as each tab's turn found it, and the turn's name (see TurnFootprint.ts). */
+  private readonly footprints = new Map<string, { snapshot: Snapshot; turn: string }>()
+  /** A tab's events held back while its turn's footprint is measured: the result waits behind it. */
+  private readonly held = new Map<string, Record<string, unknown>[]>()
   /** What the editor sent for the input field before the page said it was ready: given to it once it is. */
   private forField: Record<string, unknown>[] | undefined = []
 
@@ -1451,6 +1456,8 @@ export class SessionHub {
     const saved = this.options.editor?.saveAll() ?? Promise.resolve()
     void saved
       .catch((error) => this.options.log(`could not save files before the turn: ${String(error)}`))
+      // The project as the turn finds it, before the agent can touch it; a message said into a turn keeps the turn's.
+      .then(() => (steering ? undefined : this.photograph(tab, uuid)))
       .then(() => {
         const process = tab.process ?? this.start(tab)
         if (!process) {
@@ -2191,7 +2198,7 @@ export class SessionHub {
         ...(fileCheckpointing(this.options.cwd, this.settingSources()) ? { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' } : {}),
       },
       allowBypass: this.flags.allowBypass,
-      onEvent: (event) => this.onEvent(tab, event),
+      onEvent: (event) => this.receive(tab, event),
       onStderr: (text) => {
         this.options.log(`claude stderr (${tab.id}): ${text.trim()}`)
         this.trail.note(tab.id, `stderr: ${text.trim()}`)
@@ -2215,6 +2222,40 @@ export class SessionHub {
     }
     if (tab.fast) void process.control('apply_flag_settings', { settings: { fastMode: true } })
     return process
+  }
+
+  private async photograph(tab: Tab, turn: string): Promise<void> {
+    const snapshot = await takeSnapshot(this.options.cwd).catch(() => undefined)
+    if (snapshot) this.footprints.set(tab.id, { snapshot, turn })
+    else this.footprints.delete(tab.id)
+  }
+
+  /**
+   * The process's events, with one stop: a turn's result waits for what the turn did to the files, said first as
+   * `files_settled` (see settleChanges in the page) - the list it closes takes the files from there.
+   */
+  private receive(tab: Tab, event: Record<string, unknown>): void {
+    const held = this.held.get(tab.id)
+    if (held) {
+      held.push(event)
+      return
+    }
+    const print = event.type === 'result' ? this.footprints.get(tab.id) : undefined
+    if (!print) {
+      this.onEvent(tab, event)
+      return
+    }
+    this.footprints.delete(tab.id)
+    this.held.set(tab.id, [event])
+    void footprint(print.snapshot)
+      .catch(() => [])
+      .then((files) => {
+        const events = this.held.get(tab.id) ?? []
+        this.held.delete(tab.id)
+        if (this.disposed || this.tabs.get(tab.id) !== tab) return
+        if (files.length > 0) this.options.post({ type: 'agent', sessionId: tab.id, event: { type: 'files_settled', turn: print.turn, files } })
+        for (const one of events) this.onEvent(tab, one)
+      })
   }
 
   private onEvent(tab: Tab, event: Record<string, unknown>): void {

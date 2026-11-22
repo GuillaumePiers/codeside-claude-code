@@ -5,6 +5,7 @@
 // FAKE_CLAUDE_ARGS: a file each run's arguments are appended to, one JSON array per line.
 // FAKE_CLAUDE_FAIL: a subcommand ("plugin list", "auth status"...) that exits 1 with a message on stderr.
 import * as fs from 'node:fs'
+import * as path from 'node:path'
 import * as readline from 'node:readline'
 
 const args = process.argv.slice(2)
@@ -479,6 +480,14 @@ lines.on('line', (line) => {
   const finish = (reply) => {
     out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } })
     out({ type: 'result', subtype: 'success', session_id: session })
+  }
+  if (text.startsWith('BASH-WRITE ')) {
+    // A file changed the way Bash changes one: no edit call says so.
+    const [, name, ...words] = text.split(' ')
+    fs.mkdirSync(path.dirname(path.resolve(name)), { recursive: true })
+    fs.writeFileSync(path.resolve(name), `${words.join(' ')}\n`)
+    finish('written')
+    return
   }
   if (text.includes('ask permission')) {
     waiting = (answer) => finish(`permission: ${answer.behavior}${answer.message ? ` (${answer.message})` : ''}`)
