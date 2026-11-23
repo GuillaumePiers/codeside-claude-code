@@ -95,20 +95,26 @@ export class ClaudeProcess {
       shell: process.platform === 'win32',
     })
 
+    const read = (line: string): void => {
+      if (!line.trim()) return
+      try {
+        options.onEvent(JSON.parse(line) as Record<string, unknown>)
+      } catch {
+        options.onStderr(`unparsable line from claude: ${line.slice(0, 200)}`)
+      }
+    }
     this.child.stdout.setEncoding('utf8')
     this.child.stdout.on('data', (chunk: string) => {
       // A JSON line can arrive split over several chunks: keep the unfinished tail for the next one.
       this.pending += chunk
       const lines = this.pending.split('\n')
       this.pending = lines.pop() ?? ''
-      for (const line of lines) {
-        if (!line.trim()) continue
-        try {
-          options.onEvent(JSON.parse(line) as Record<string, unknown>)
-        } catch {
-          options.onStderr(`unparsable line from claude: ${line.slice(0, 200)}`)
-        }
-      }
+      for (const line of lines) read(line)
+    })
+    this.child.stdout.on('end', () => {
+      const last = this.pending
+      this.pending = ''
+      read(last)
     })
 
     // A write racing the process's exit fails with EPIPE; left unhandled it would take the extension host down.
@@ -117,14 +123,18 @@ export class ClaudeProcess {
     this.child.stderr.setEncoding('utf8')
     this.child.stderr.on('data', (chunk: string) => options.onStderr(chunk))
 
+    let exited = false
+    const exit = (code: number): void => {
+      this.endAll()
+      if (exited) return
+      exited = true
+      options.onExit(code)
+    }
     this.child.on('error', (error) => {
       options.onStderr(`claude could not start: ${error.message}`)
-      options.onExit(-1)
+      exit(-1)
     })
-    this.child.on('exit', (code) => {
-      this.endAll()
-      options.onExit(code ?? -1)
-    })
+    this.child.on('exit', (code) => exit(code ?? -1))
   }
 
   /** Writes one message to the CLI, in the format the SDK uses. */

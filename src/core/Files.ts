@@ -32,6 +32,9 @@ export const listProjectFiles = async (root: string): Promise<string[]> => {
         if (EXCLUDED.has(entry.name) || entry.name.startsWith('.')) continue
         found.push(`${relative}/`)
         await walk(full, depth + 1)
+      } else if (entry.isSymbolicLink() && (await fs.promises.stat(full).then((stat) => stat.isDirectory(), () => false))) {
+        // Named, not walked: a link may lead back up the tree, or into what the walk reaches anyway.
+        if (!EXCLUDED.has(entry.name) && !entry.name.startsWith('.')) found.push(`${relative}/`)
       } else {
         found.push(relative)
       }

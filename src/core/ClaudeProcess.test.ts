@@ -96,6 +96,22 @@ describe('ClaudeProcess', () => {
     expect(stderr.join('')).toContain('claude could not start')
   })
 
+  it('answers the requests already out when the CLI cannot start', async () => {
+    const { process, exits } = start({ executable: path.join(dir, 'no-such-claude') })
+    const started = Date.now()
+    await expect(process.control('get_usage', {}, 30_000)).resolves.toBeUndefined()
+    expect(Date.now() - started).toBeLessThan(2_000)
+    expect(exits).toEqual([-1])
+  })
+
+  it('reads a last line the CLI ends without a line break', async () => {
+    const script = path.join(dir, 'no-newline.sh')
+    fs.writeFileSync(script, `#!/bin/sh\nprintf '{"type":"result","subtype":"success"}'\n`, { mode: 0o755 })
+    const { events } = start({ executable: script })
+    await waitFor(() => events[0])
+    expect(events).toEqual([{ type: 'result', subtype: 'success' }])
+  })
+
   it('refuses to write once the process is gone', async () => {
     const { process, exits } = start()
     process.kill()
