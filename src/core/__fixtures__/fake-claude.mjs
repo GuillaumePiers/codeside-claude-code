@@ -26,7 +26,7 @@ if (process.env.FAKE_CLAUDE_FAIL && words.startsWith(process.env.FAKE_CLAUDE_FAI
 }
 
 if (args[0] === '--help') {
-  out('Usage: claude [options]\n  --setting-sources <sources>  Comma-separated list\n  --allow-dangerously-skip-permissions  Enable bypass\n  --tools <tools...>  Built-in tools\n  --append-system-prompt <prompt>  Append a system prompt')
+  out('Usage: claude [options]\n  --setting-sources <sources>  Comma-separated list\n  --allow-dangerously-skip-permissions  Enable bypass\n  --tools <tools...>  Built-in tools\n  --append-system-prompt <prompt>  Append a system prompt\n  --prompt-suggestions [value]  Enable prompt suggestions')
   process.exit(0)
 }
 
@@ -572,5 +572,6 @@ lines.on('line', (line) => {
     held = undefined
     for (const line of waiting) process.stdout.write(line)
     out({ type: 'result', subtype: 'success', session_id: session })
+    if (args.includes('--prompt-suggestions')) out({ type: 'prompt_suggestion', suggestion: `after ${text}`, session_id: session })
   }, 20)
 })

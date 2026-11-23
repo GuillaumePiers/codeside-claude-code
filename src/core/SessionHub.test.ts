@@ -1241,6 +1241,29 @@ describe('SessionHub', () => {
     }
   })
 
+  it('asks for prompt suggestions and passes them on, unless turned off in the settings', async () => {
+    const argsFile = path.join(home, 'args.jsonl')
+    process.env.FAKE_CLAUDE_ARGS = argsFile
+    const launches = () => fs.readFileSync(argsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]).filter((a) => a.includes('--print') && !a.includes('--safe-mode'))
+    try {
+      make().handle({ type: 'ready' })
+      await waitFor(() => find('modeAvailability'))
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      expect(await waitFor(() => find('agent', (m) => (m.event as Message).type === 'prompt_suggestion'))).toMatchObject({
+        sessionId: 't1', event: { type: 'prompt_suggestion', suggestion: 'after hello' },
+      })
+      const first = launches()[0]
+      expect(first.slice(first.indexOf('--prompt-suggestions'), first.indexOf('--prompt-suggestions') + 2)).toEqual(['--prompt-suggestions', 'true'])
+
+      fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({ promptSuggestionEnabled: false }))
+      hub!.handle({ type: 'prompt', sessionId: 't2', id: 'p2', text: 'again' })
+      await waitFor(() => find('agent', (m) => m.sessionId === 't2' && (m.event as Message).type === 'result'))
+      expect(launches().at(-1)).not.toContain('--prompt-suggestions')
+    } finally {
+      delete process.env.FAKE_CLAUDE_ARGS
+    }
+  })
+
   const editorStub = (calls: { opened: string[]; notices: string[] } = { opened: [], notices: [] }) => ({
     isDark: () => true, language: () => 'en', monoFamily: () => '', snapshot: () => undefined,
     runInTerminal: () => Promise.resolve(), setExecutablePath: () => Promise.resolve(), trash: () => Promise.resolve(),

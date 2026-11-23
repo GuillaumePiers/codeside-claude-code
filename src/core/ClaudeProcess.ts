@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
+import { PROMPT_SUGGESTIONS_FLAG } from './CliHelp'
 
 /**
  * One running `claude` CLI process for one conversation (one tab).
@@ -25,6 +26,8 @@ export interface ClaudeProcessOptions {
   settingSources?: string
   /** Lets the conversation switch into "no questions" on the fly; only for a CLI that knows the flag. */
   allowBypass?: boolean
+  /** Asks for a guess at the person's next message after each turn; only for a CLI that knows the flag. */
+  promptSuggestions?: boolean
   /**
    * A one-off process for a single control request (the model catalogue before any conversation): no
    * hooks, MCP servers or skills to bring up, and nothing it could ask a person about.
@@ -74,6 +77,7 @@ export class ClaudeProcess {
     if (options.settingSources) args.push('--setting-sources', options.settingSources)
     if (options.appendSystemPrompt) args.push('--append-system-prompt', options.appendSystemPrompt)
     if (options.allowBypass) args.push('--allow-dangerously-skip-permissions')
+    if (options.promptSuggestions) args.push(PROMPT_SUGGESTIONS_FLAG, 'true')
     if (options.model) args.push('--model', options.model)
     // 'auto' leaves the choice to the CLI; 'ultracode' starts on xhigh and is switched on live (effortSettings).
     if (options.effort && options.effort !== 'auto') args.push('--effort', options.effort === 'ultracode' ? 'xhigh' : options.effort)

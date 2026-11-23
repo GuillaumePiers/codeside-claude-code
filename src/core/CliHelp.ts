@@ -30,6 +30,8 @@ export const supportsFlag = async (executable: string, flag: string): Promise<bo
 
 export const ALLOW_BYPASS_FLAG = '--allow-dangerously-skip-permissions'
 
+export const PROMPT_SUGGESTIONS_FLAG = '--prompt-suggestions'
+
 export interface CliRun {
   ok: boolean
   stdout: string

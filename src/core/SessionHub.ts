@@ -12,7 +12,7 @@ import { Plugins } from './Plugins'
 import { FORK_WHOLE, type ForkOrigin, inheritedUuids, resolveFork, seamEvent } from './Fork'
 import { type QueueEntry, SessionQueue } from './Queue'
 import { runShell } from './Shell'
-import { ALLOW_BYPASS_FLAG, runCli, supportsFlag } from './CliHelp'
+import { ALLOW_BYPASS_FLAG, PROMPT_SUGGESTIONS_FLAG, runCli, supportsFlag } from './CliHelp'
 import { type Entry as ConfigEntry, commandFor, parseCatalog, settingsOf } from './ClaudeConfig'
 import { BUILT_IN_INSTRUCTIONS, improvePrompt } from './Improver'
 import { agentTranscript } from './Agents'
@@ -40,6 +40,7 @@ import {
   defaultMode,
   fileCheckpointing,
   normalizeSources,
+  promptSuggestions,
   repositoryOverrides,
 } from './ClaudeSettings'
 import { listProjectFiles } from './Files'
@@ -283,7 +284,7 @@ export class SessionHub {
   /** Side questions still out, by the page's id: the tab and the control request answering it. */
   private readonly asides = new Map<string, { tab: Tab; requestId: string }>()
   /** Launch flags the installed CLI knows, read from its --help when the page opens. */
-  private flags = { settingSources: false, allowBypass: false }
+  private flags = { settingSources: false, allowBypass: false, promptSuggestions: false }
   /** Asked once; a miss lets the next sign-in check ask again. */
   private modelsAsked = false
   private filesSentAt = 0
@@ -1189,11 +1190,12 @@ export class SessionHub {
   }
 
   private async readFlags(): Promise<void> {
-    const [settingSources, allowBypass] = await Promise.all([
+    const [settingSources, allowBypass, promptSuggestions] = await Promise.all([
       supportsFlag(this.executable, SETTING_SOURCES_FLAG),
       supportsFlag(this.executable, ALLOW_BYPASS_FLAG),
+      supportsFlag(this.executable, PROMPT_SUGGESTIONS_FLAG),
     ])
-    this.flags = { settingSources, allowBypass }
+    this.flags = { settingSources, allowBypass, promptSuggestions }
   }
 
   /** Whether "no questions" may be switched into: the CLI has to allow the switch, and no settings file forbid it. */
@@ -2216,6 +2218,7 @@ export class SessionHub {
         ...(fileCheckpointing(this.options.cwd, this.settingSources()) ? { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' } : {}),
       },
       allowBypass: this.flags.allowBypass,
+      promptSuggestions: this.flags.promptSuggestions && promptSuggestions(this.options.cwd, this.settingSources()),
       onEvent: (event) => this.receive(tab, event),
       onStderr: (text) => {
         this.options.log(`claude stderr (${tab.id}): ${text.trim()}`)
