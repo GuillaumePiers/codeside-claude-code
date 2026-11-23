@@ -9,7 +9,8 @@ The original software is licensed under the Elastic License 2.0 (see LICENSE),
 whose copyright and license notices are kept unchanged. The interface in
 `webview/` comes from the original project; the changes made for VSCode are:
 
-- `webview/src/vscodeHost.ts` (new): connects the interface to a VSCode webview, plays alert sounds,
+- `webview/src/vscodeHost.ts` (new): connects the interface to a VSCode webview, plays alert sounds
+  (Web Audio, unlocked by the first press or key in the panel),
   marks the page's clipboard as native and scales the page from the panel's text size (CSS `zoom`, where
   the JetBrains shell used its browser's zoom).
 - `webview/public/sounds/` (added): the alert sounds, served with the page.

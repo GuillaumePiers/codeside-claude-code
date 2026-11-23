@@ -19,13 +19,57 @@ declare global {
   }
 }
 
-/** Played inside the page: the extension host has no audio. Paths are relative to the page's <base>. */
+/**
+ * Played inside the page: the extension host has no audio. Paths are relative to the page's <base>.
+ *
+ * The webview only lets a media element start during a user gesture, and an alert comes from the
+ * extension, never from one. An AudioContext resumed once during a gesture keeps running, so the
+ * sounds go through it, and it is resumed on the first press or key in the panel.
+ */
+let audioContext: AudioContext | undefined
+const decoded = new Map<string, Promise<AudioBuffer>>()
+
+const contextOf = (): AudioContext => (audioContext ??= new AudioContext())
+
+const unlockAudio = (): void => {
+  const context = contextOf()
+  if (context.state === 'suspended') void context.resume()
+}
+
+const bufferOf = (context: AudioContext, file: string): Promise<AudioBuffer> => {
+  let buffer = decoded.get(file)
+  if (!buffer) {
+    buffer = fetch(`sounds/${encodeURIComponent(file)}`)
+      .then((response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        return response.arrayBuffer()
+      })
+      .then((bytes) => context.decodeAudioData(bytes))
+    buffer.catch(() => decoded.delete(file))
+    decoded.set(file, buffer)
+  }
+  return buffer
+}
+
 const playSound = (file: string, volume: number): void => {
-  const audio = new Audio(`sounds/${encodeURIComponent(file)}`)
-  audio.volume = Math.max(0, Math.min(1, volume / 100))
-  audio.play().catch((error: unknown) => {
-    window.__accSend?.(JSON.stringify({ type: 'trace', message: `sound ${file} did not play: ${String(error)}` }))
-  })
+  const trace = (reason: string) =>
+    window.__accSend?.(JSON.stringify({ type: 'trace', message: `sound ${file} did not play: ${reason}` }))
+  const context = contextOf()
+  if (context.state !== 'running') {
+    trace(`audio is ${context.state} (no press or key in the panel yet)`)
+    return
+  }
+  bufferOf(context, file)
+    .then((buffer) => {
+      const gain = context.createGain()
+      gain.gain.value = Math.max(0, Math.min(1, volume / 100))
+      gain.connect(context.destination)
+      const source = context.createBufferSource()
+      source.buffer = buffer
+      source.connect(gain)
+      source.start()
+    })
+    .catch((error: unknown) => trace(String(error)))
 }
 
 /**
@@ -51,6 +95,9 @@ const install = (): void => {
   // VSCode's webview sits in a real window, so the browser's own clipboard reaches the system one,
   // images included: the bridge built for JetBrains' windowless browser would only lose those.
   window.__accNativeClipboard = true
+
+  window.addEventListener('pointerdown', unlockAudio, true)
+  window.addEventListener('keydown', unlockAudio, true)
 
   window.addEventListener('message', (event: MessageEvent) => {
     // Not a panel message: the extension asking for one of the alert sounds (public/sounds).
