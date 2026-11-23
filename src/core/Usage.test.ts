@@ -18,6 +18,22 @@ describe('parseUsage', () => {
     })
   })
 
+  it('reads the per-model weeks, and keeps an empty list as "the plan keeps none"', () => {
+    expect(
+      parseUsage({
+        rate_limits: {
+          model_scoped: [
+            { display_name: 'Fable', utilization: 23.6, resets_at: '2026-11-25T00:00:00Z' },
+            { display_name: 'Unknown', utilization: null, resets_at: null },
+            { utilization: 5, resets_at: null },
+          ],
+        },
+      }),
+    ).toEqual({ models: [{ label: 'Fable', percent: 23, resets: '2026-11-25T00:00:00Z' }] })
+    expect(parseUsage({ rate_limits: { model_scoped: [] } })).toEqual({ models: [] })
+    expect(parseUsage({ rate_limits: { five_hour: null } })).toEqual({})
+  })
+
   it('leaves out what an API key or a first answer does not have', () => {
     expect(parseUsage({ rate_limits: null })).toEqual({})
     expect(parseUsage({ rate_limits: { five_hour: null, seven_day: { utilization: 'n/a' } } })).toEqual({})

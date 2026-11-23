@@ -127,6 +127,18 @@ export const fileCheckpointing = (cwd: string, sources: string = ALL_SOURCES): b
   return files.every((file) => readJson(file)?.fileCheckpointingEnabled !== false)
 }
 
+/**
+ * Whether the CLI guesses the person's next message after a turn (`/config` "promptSuggestionEnabled", on
+ * unless turned off): the strongest settings layer that says it decides.
+ */
+export const promptSuggestions = (cwd: string, sources: string = ALL_SOURCES): boolean => {
+  for (const source of settingsSources(cwd, sources)) {
+    const value = readJson(source.file)?.promptSuggestionEnabled
+    if (typeof value === 'boolean') return value
+  }
+  return true
+}
+
 /** Everything in an `env` block that decides whose subscription pays and where requests go. */
 const WATCHED = new Set(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_BASE_URL'])
 

@@ -9,8 +9,10 @@ The original software is licensed under the Elastic License 2.0 (see LICENSE),
 whose copyright and license notices are kept unchanged. The interface in
 `webview/` comes from the original project; the changes made for VSCode are:
 
-- `webview/src/vscodeHost.ts` (new): connects the interface to a VSCode webview, plays alert sounds and
-  marks the page's clipboard as native.
+- `webview/src/vscodeHost.ts` (new): connects the interface to a VSCode webview, plays alert sounds
+  (Web Audio, unlocked by the first press or key in the panel),
+  marks the page's clipboard as native and scales the page from the panel's text size (CSS `zoom`, where
+  the JetBrains shell used its browser's zoom).
 - `webview/public/sounds/` (added): the alert sounds, served with the page.
 - `webview/src/bridge.ts`: loads the file above; declares the native-clipboard mark.
 - `webview/src/clipboard.ts`: the Linux clipboard bridge stays off where the host marks its clipboard as
@@ -33,6 +35,8 @@ whose copyright and license notices are kept unchanged. The interface in
   turn's changed files opens the file in VSCode's diff against what it read before the turn (`openDiff`).
 - `webview/src/App.tsx`, `webview/src/protocol.ts`: a `fieldText` message adds text to the input field of the
   tab on screen (the problems VSCode reports, from "Fix with Codeside").
+- `webview/src/feed/usage.ts` and its test: the usage rings tolerate 10 points ahead of the even pace before
+  changing colour, so a little use at the start of a window stays green.
 
 The VSCode extension in `src/` is new code replacing the original Kotlin
 JetBrains shell.

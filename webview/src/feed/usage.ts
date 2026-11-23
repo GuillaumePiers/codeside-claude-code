@@ -179,6 +179,12 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const WEEK_DAILY_BUDGET = 14
 
 /**
+ * Points of the window a person may be ahead of the even pace before the ring changes colour. Without
+ * them, the first minutes of a window paint any use at all: 8% spent ten minutes in is "ahead".
+ */
+const PACE_TOLERANCE = 10
+
+/**
  * The alarm level by the pace of usage rather than by a bare percentage. 51% over a week with the
  * window almost over is not frightening, while the same percentage on the first day is alarming: we
  * compare the real usage against the line of an even pace up to the reset and colour the deviation
@@ -197,7 +203,7 @@ const paceSeverity = (usedPercent: number, resets: string, windowMs: number): nu
   }
 
   const elapsedFraction = Math.min(1, Math.max(0, (now - (resetMs - windowMs)) / windowMs))
-  const over = usedPercent - elapsedFraction * 100
+  const over = usedPercent - elapsedFraction * 100 - PACE_TOLERANCE
 
   let severity = over <= 0 ? 0 : over <= 15 ? 1 : over <= 35 ? 2 : 3
   if (usedPercent >= 96) severity = Math.max(severity, 3)

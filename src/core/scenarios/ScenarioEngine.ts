@@ -46,6 +46,7 @@ const HEAD_CEILING_MS = 30 * 60_000
 const TICK_MS = 30_000
 /** How long a turn stopped for an account change may take to close before its process is replaced. */
 const SWAP_GRACE_MS = 8_000
+const RESUME_GRACE_MS = 3_000
 /** A limit's wait longer than this ends the run rather than holding it for days. */
 const LIMIT_WAIT_MS = 6 * 60 * 60_000
 const UNKNOWN_RESET_MS = 15 * 60_000
@@ -301,6 +302,8 @@ export class ScenarioEngine {
   private restTimer?: NodeJS.Timeout
   /** A move to another account under way: the processes are replaced once the cut turns have closed. */
   private pendingSwap?: { thenResume: boolean; timer?: NodeJS.Timeout }
+  /** A resume waiting for the turns its pause cut short to close (3 s at most). */
+  private resumeDue?: NodeJS.Timeout
   /** The card raised by the last swap had no conversation on the disk: it starts over rather than carrying on. */
   private cardStartsOver = false
 
@@ -526,7 +529,8 @@ export class ScenarioEngine {
       this.headInterrupted = false
       this.headTalking = false
       this.headTurn.clear()
-      return this.trySwap()
+      this.trySwap()
+      return this.tryResume()
     }
     if (event.is_error === true && this.phase !== 'over') {
       const failure = this.current.headConversationId ? 'refused' : 'noHead'
@@ -560,7 +564,8 @@ export class ScenarioEngine {
     if (this.cardInterrupted) {
       this.cardInterrupted = false
       this.cardTurn.clear()
-      return this.trySwap()
+      this.trySwap()
+      return this.tryResume()
     }
     this.closeCardTurn()
   }
@@ -1329,6 +1334,7 @@ export class ScenarioEngine {
     if (this.phase === 'paused') {
       if (this.restingOnLimit) this.stopResting()
       if (this.pendingSwap) this.pendingSwap.thenResume = false
+      this.dropResumeDue()
       return this.changed()
     }
     this.halt()
@@ -1367,10 +1373,23 @@ export class ScenarioEngine {
       return
     }
     this.stopResting()
-    this.carryOnFromPause()
+    if (!this.headInterrupted && !this.cardInterrupted) return this.carryOnFromPause()
+    if (this.resumeDue) return
+    this.resumeDue = setTimeout(() => this.carryOnFromPause(), RESUME_GRACE_MS)
+    this.resumeDue.unref()
+  }
+
+  private tryResume(): void {
+    if (this.resumeDue && !this.headInterrupted && !this.cardInterrupted) this.carryOnFromPause()
+  }
+
+  private dropResumeDue(): void {
+    if (this.resumeDue) clearTimeout(this.resumeDue)
+    this.resumeDue = undefined
   }
 
   private carryOnFromPause(): void {
+    this.dropResumeDue()
     if (this.phase !== 'paused') return
     // A turn cut short that never said so is not waited for any more.
     this.headInterrupted = false
@@ -1495,7 +1514,8 @@ export class ScenarioEngine {
     this.env = env
     const resting = this.restingOnLimit
     if (resting) this.stopResting()
-    const wasPaused = this.phase === 'paused' && !resting
+    const wasPaused = this.phase === 'paused' && !resting && !this.resumeDue
+    this.dropResumeDue()
     if (this.phase !== 'paused') this.halt()
     if (this.pendingSwap?.timer) clearTimeout(this.pendingSwap.timer)
     const timer = setTimeout(() => this.swap(), SWAP_GRACE_MS)
@@ -1589,6 +1609,7 @@ export class ScenarioEngine {
     this.restingOnLimit = false
     if (this.pendingSwap?.timer) clearTimeout(this.pendingSwap.timer)
     this.pendingSwap = undefined
+    this.dropResumeDue()
     this.answeringPerson = false
     this.deferred = false
     this.toldImages.clear()

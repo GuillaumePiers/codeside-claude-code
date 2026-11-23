@@ -155,7 +155,17 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
             .split(',')[0]
             .trim()
             .replace(/^['"]|['"]$/g, ''),
-        openFile: (filePath, line, column) => void this.openFile(filePath, line, column),
+        fontSize: () => vscode.workspace.getConfiguration('editor').get<unknown>('fontSize'),
+        openFile: (filePath, line, column, endLine, endColumn) => void this.openFile(filePath, line, column, endLine, endColumn),
+        pickPaths: async () =>
+          ((await vscode.window.showOpenDialog({
+            canSelectFiles: true,
+            canSelectFolders: true,
+            canSelectMany: true,
+            defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
+          })) ?? [])
+            .filter((uri) => uri.scheme === 'file')
+            .map((uri) => uri.fsPath),
         openDiff: (filePath, before, exists) => void this.diffs.open(filePath, before, exists),
         statusSummary: (summary) => this.statusBar.show(summary),
         idleSleepMinutes: () => vscode.workspace.getConfiguration('codeside').get<unknown>('idleSleepMinutes'),
@@ -181,6 +191,10 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     const themeListener = vscode.window.onDidChangeActiveColorTheme(() => hub.themeChanged())
     const dockListener = vscode.workspace.onDidChangeConfiguration((change) => {
       if (change.affectsConfiguration('codeside.dockSide') || change.affectsConfiguration('workbench.sideBar.location')) hub.dockChanged()
+      if (change.affectsConfiguration('editor.fontSize') || change.affectsConfiguration('editor.fontFamily')) hub.fontChanged()
+      if (change.affectsConfiguration('codeside.claudePath')) {
+        hub.executableChanged(vscode.workspace.getConfiguration('codeside').get<string>('claudePath') || '')
+      }
     })
     // The chip next to the input field follows the editor, after 150 ms of quiet: dragging a selection
     // over forty lines would otherwise be forty messages.
@@ -268,17 +282,28 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     })
   }
 
-  private async openFile(filePath: string, line?: number, column?: number): Promise<void> {
+  private async openFile(filePath: string, line?: number, column?: number, endLine?: number, endColumn?: number): Promise<void> {
     const root = vscode.workspace.workspaceFolders?.[0]?.uri
     const uri = filePath.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(filePath) || !root
       ? vscode.Uri.file(filePath)
       : vscode.Uri.joinPath(root, filePath)
-    try {
-      const position = new vscode.Position(Math.max((line ?? 1) - 1, 0), Math.max((column ?? 1) - 1, 0))
-      await vscode.window.showTextDocument(uri, { selection: new vscode.Range(position, position), preview: true })
-    } catch {
-      // A folder, or a file that is gone: reveal it in the explorer instead.
+    const stat = await vscode.workspace.fs.stat(uri).then(
+      (found) => found,
+      () => undefined,
+    )
+    if (!stat || stat.type & vscode.FileType.Directory) {
       await vscode.commands.executeCommand('revealInExplorer', uri)
+      return
+    }
+    const at = (lineAt: number | undefined, columnAt: number | undefined) =>
+      new vscode.Position(Math.max((lineAt ?? 1) - 1, 0), Math.max((columnAt ?? 1) - 1, 0))
+    const start = at(line, column)
+    const end = endLine ? at(endLine, endColumn) : start
+    try {
+      await vscode.window.showTextDocument(uri, { selection: new vscode.Range(start, end), preview: true })
+    } catch {
+      // Not text (an image, a binary): the editor VSCode picks for it.
+      await vscode.commands.executeCommand('vscode.open', uri, { preview: true })
     }
   }
 

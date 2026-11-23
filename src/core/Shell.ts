@@ -76,9 +76,11 @@ export const runShell = (command: string, cwd: string, timeoutMs = SHELL_TIMEOUT
       return
     }
     // Kept a little past the cut, so the cut itself still shows.
-    const keep = (into: string, chunk: Buffer): string => (into.length > MAX_OUTPUT_CHARS * 2 ? into : into + chunk.toString('utf8'))
-    child.stdout?.on('data', (chunk: Buffer) => (stdout = keep(stdout, chunk)))
-    child.stderr?.on('data', (chunk: Buffer) => (stderr = keep(stderr, chunk)))
+    const keep = (into: string, chunk: string): string => (into.length > MAX_OUTPUT_CHARS * 2 ? into : into + chunk)
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => (stdout = keep(stdout, chunk)))
+    child.stderr?.on('data', (chunk: string) => (stderr = keep(stderr, chunk)))
     const timer = setTimeout(() => {
       timedOut = true
       try {

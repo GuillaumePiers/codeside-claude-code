@@ -13,6 +13,7 @@ if (process.env.FAKE_CLAUDE_ARGS) fs.appendFileSync(process.env.FAKE_CLAUDE_ARGS
 
 // While an event is being written in two halves, every other line waits: the real CLI writes whole lines.
 let held
+let echoes = Promise.resolve()
 const out = (value) => {
   const line = (typeof value === 'string' ? value : JSON.stringify(value)) + '\n'
   if (held) held.push(line)
@@ -26,7 +27,7 @@ if (process.env.FAKE_CLAUDE_FAIL && words.startsWith(process.env.FAKE_CLAUDE_FAI
 }
 
 if (args[0] === '--help') {
-  out('Usage: claude [options]\n  --setting-sources <sources>  Comma-separated list\n  --allow-dangerously-skip-permissions  Enable bypass\n  --tools <tools...>  Built-in tools\n  --append-system-prompt <prompt>  Append a system prompt')
+  out('Usage: claude [options]\n  --setting-sources <sources>  Comma-separated list\n  --allow-dangerously-skip-permissions  Enable bypass\n  --tools <tools...>  Built-in tools\n  --append-system-prompt <prompt>  Append a system prompt\n  --prompt-suggestions [value]  Enable prompt suggestions')
   process.exit(0)
 }
 
@@ -214,6 +215,9 @@ let putOffOnce = false
 let limitedOnce = false
 let hanging = false
 let slowCard
+// SLOW-RESUME: the interrupt of a hanging turn closes it late, and the turn after it answers late too.
+let slowResume = false
+let slowNext = false
 const reply = (text) => {
   spent += 0.01
   out({ type: 'assistant', message: { role: 'assistant', id: `msg-${spent}`, content: [{ type: 'text', text }] } })
@@ -231,7 +235,10 @@ const scenarioTurn = (text) => {
       headMode = ['SILENT-HEAD', 'NO-OBJECT', 'TRY-WRITE', 'SLOW-HEAD'].find((mark) => text.includes(mark)) ?? 'plain'
       if (headMode === 'SILENT-HEAD') return
       // Answers the opening only when it is put a second time - after a pause, say.
-      if (headMode === 'SLOW-HEAD' && first) return
+      if (headMode === 'SLOW-HEAD' && first) {
+        hanging = true
+        return
+      }
       if (headMode === 'NO-OBJECT') return reply('I read it, and say so without an object.')
       if (headMode === 'TRY-WRITE') {
         return ask({ tool_name: 'Write', tool_use_id: 'w1', input: { file_path: 'x.txt', content: 'x' } }, (first) =>
@@ -282,6 +289,7 @@ const scenarioTurn = (text) => {
   }
   if (text.includes('HANG')) {
     hanging = true
+    slowResume = text.includes('SLOW-RESUME')
     return
   }
   if (text.startsWith('A word from the main thread')) return reply(`relayed: ${text.split('\n\n')[1]}`)
@@ -310,6 +318,11 @@ const scenarioTurn = (text) => {
     return
   }
   if (text === 'do the rest') return reply('did the rest')
+  if (slowNext) {
+    slowNext = false
+    setTimeout(() => reply(`did: ${text.split('\n')[0]}${account}`), 300)
+    return
+  }
   return reply(`did: ${text.split('\n')[0]}${account}`)
 }
 let stubborn = false
@@ -403,8 +416,15 @@ lines.on('line', (line) => {
       hanging = false
       clearTimeout(slowCard)
       slowCard = undefined
-      out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: {} } })
-      out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: '', session_id: `${role}-${process.pid}` })
+      const close = () => {
+        out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: {} } })
+        out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: '', session_id: `${role}-${process.pid}` })
+      }
+      if (slowResume) {
+        slowResume = false
+        slowNext = true
+        setTimeout(close, 100)
+      } else close()
     } else if (subtype === 'interrupt' && slowTurn && !stubborn) {
       // A slow turn stops as the CLI stops one; a stubborn one, or nothing under way, gets no answer.
       clearTimeout(slowTurn)
@@ -562,15 +582,22 @@ lines.on('line', (line) => {
     }, text.includes('very slow') ? 3000 : 300)
     return
   }
-  // Split one event over two writes, as a pipe may.
+  // Split one event over two writes, as a pipe may. A message said during an echo is answered after it.
   const event = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `echo: ${text}` }] } })
-  held = []
-  process.stdout.write(event.slice(0, 10))
-  setTimeout(() => {
-    process.stdout.write(event.slice(10) + '\n')
-    const waiting = held
-    held = undefined
-    for (const line of waiting) process.stdout.write(line)
-    out({ type: 'result', subtype: 'success', session_id: session })
-  }, 20)
+  echoes = echoes.then(
+    () =>
+      new Promise((resolve) => {
+        held = []
+        process.stdout.write(event.slice(0, 10))
+        setTimeout(() => {
+          process.stdout.write(event.slice(10) + '\n')
+          const waiting = held
+          held = undefined
+          for (const line of waiting) process.stdout.write(line)
+          out({ type: 'result', subtype: 'success', session_id: session })
+          if (args.includes('--prompt-suggestions')) out({ type: 'prompt_suggestion', suggestion: `after ${text}`, session_id: session })
+          resolve()
+        }, 20)
+      }),
+  )
 })

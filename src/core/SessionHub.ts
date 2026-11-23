@@ -12,7 +12,7 @@ import { Plugins } from './Plugins'
 import { FORK_WHOLE, type ForkOrigin, inheritedUuids, resolveFork, seamEvent } from './Fork'
 import { type QueueEntry, SessionQueue } from './Queue'
 import { runShell } from './Shell'
-import { ALLOW_BYPASS_FLAG, runCli, supportsFlag } from './CliHelp'
+import { ALLOW_BYPASS_FLAG, PROMPT_SUGGESTIONS_FLAG, runCli, supportsFlag } from './CliHelp'
 import { type Entry as ConfigEntry, commandFor, parseCatalog, settingsOf } from './ClaudeConfig'
 import { BUILT_IN_INSTRUCTIONS, improvePrompt } from './Improver'
 import { agentTranscript } from './Agents'
@@ -40,6 +40,7 @@ import {
   defaultMode,
   fileCheckpointing,
   normalizeSources,
+  promptSuggestions,
   repositoryOverrides,
 } from './ClaudeSettings'
 import { listProjectFiles } from './Files'
@@ -60,6 +61,7 @@ import { type Snapshot, footprint, takeSnapshot } from './TurnFootprint'
 import { Footprints, isPrompt } from './Footprints'
 import { projectKey } from './scenarios/RunStore'
 import { type RunFacts, type StatusSummary, type TabFacts, statusSummary } from './StatusSummary'
+import { ownSize, textSizes } from './Typography'
 import {
   ASK_DISMISSED,
   ASK_TOOL,
@@ -135,6 +137,8 @@ export interface HubOptions {
     language: () => string
     /** The editor's code font, used for code in the panel. */
     monoFamily: () => string
+    /** The editor's font size, which the panel follows until it is given a size of its own. */
+    fontSize?: () => unknown
     /** What the editor shows right now, or undefined when no file the agent can read is open. */
     snapshot: () => EditorSnapshot | undefined
     /** Runs a command in a terminal the person can see, with [env] added; resolves when that terminal is closed. */
@@ -151,7 +155,10 @@ export interface HubOptions {
     notify?: (text: string) => void
     /** The keyboard shortcuts editor, filtered down to the panel's own keys. */
     openKeymap?: () => void
-    openFile: (filePath: string, line?: number, column?: number) => void
+    /** Lines and columns from 1; with an end, the range is selected. */
+    openFile: (filePath: string, line?: number, column?: number, endLine?: number, endColumn?: number) => void
+    /** The editor's open dialog, files and folders, several at once; the paths chosen, none when cancelled. */
+    pickPaths?: () => Promise<string[]>
     /** VSCode's diff: [before] on the left, the file itself on the right - or nothing, for a file that is gone. */
     openDiff?: (filePath: string, before: string, exists: boolean) => void
     /** The line in VSCode's status bar, said when it changes; undefined hides it (see StatusSummary.ts). */
@@ -168,6 +175,24 @@ export interface HubOptions {
 }
 
 type Message = Record<string, unknown> & { type?: string }
+
+/** Beyond this a file is not read to look a line up in. */
+const FIND_MAX_BYTES = 5_000_000
+
+/** The 1-based line [text] starts on in [file]; undefined when it is not there or the file cannot be read. */
+const lineOf = (file: string, text: string): number | undefined => {
+  const wanted = text.trim()
+  if (!wanted) return undefined
+  try {
+    const stat = fs.statSync(file)
+    if (!stat.isFile() || stat.size > FIND_MAX_BYTES) return undefined
+    const content = fs.readFileSync(file, 'utf8')
+    const at = content.indexOf(wanted)
+    return at < 0 ? undefined : content.slice(0, at).split('\n').length
+  } catch {
+    return undefined
+  }
+}
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 
@@ -279,8 +304,12 @@ export class SessionHub {
   private readonly queue = new SessionQueue()
   /** Side questions still out, by the page's id: the tab and the control request answering it. */
   private readonly asides = new Map<string, { tab: Tab; requestId: string }>()
+  /** By tab, the last message on its way to the process: the next one waits for it, so they arrive in order. */
+  private readonly sending = new Map<string, Promise<void>>()
   /** Launch flags the installed CLI knows, read from its --help when the page opens. */
-  private flags = { settingSources: false, allowBypass: false }
+  private flags = { settingSources: false, allowBypass: false, promptSuggestions: false }
+  /** The last reading of the flags: a process waits for it, or it would start without them. */
+  private flagsRead: Promise<void> = Promise.resolve()
   /** Asked once; a miss lets the next sign-in check ask again. */
   private modelsAsked = false
   private filesSentAt = 0
@@ -516,6 +545,34 @@ export class SessionHub {
   }
 
   /**
+   * A link in the panel: the path as the agent wrote it, from the project or absolute. A path with nothing
+   * behind it is said back to this panel (`fileMissing`); `find` places a link that carries no line.
+   */
+  private openFile(message: Message): void {
+    const given = str(message.path)
+    if (!given) return
+    const full = path.resolve(this.options.cwd, given)
+    if (!fs.existsSync(full)) {
+      this.options.post({ type: 'fileMissing', path: given })
+      return
+    }
+    const position = (value: unknown): number | undefined => (typeof value === 'number' && value >= 1 ? value : undefined)
+    const line = position(message.line) ?? lineOf(full, str(message.find))
+    this.options.editor?.openFile(full, line, position(message.column), position(message.endLine), position(message.endColumn))
+  }
+
+  /** The paperclip by the input field: the editor's dialog, each path chosen as a chip. */
+  private async pickPaths(): Promise<void> {
+    const pick = this.options.editor?.pickPaths
+    if (!pick) return
+    try {
+      this.addPaths(await pick())
+    } catch (error) {
+      this.options.log(`the file dialog failed: ${String(error)}`)
+    }
+  }
+
+  /**
    * "Fix with Codeside": the problems VSCode reports in a file, put in the input field to be read before sending -
    * the lines they stand on as a chip for one, the file for several, then what they say.
    */
@@ -552,6 +609,11 @@ export class SessionHub {
     this.options.post(this.themeMessage())
   }
 
+  /** The editor's font changed: the panel follows its size unless it has one of its own. */
+  fontChanged(): void {
+    this.options.post(this.typographyMessage())
+  }
+
   /** The panel was moved to another side, or the side it is taken to stand on was changed in the settings. */
   dockChanged(): void {
     const side = this.options.editor?.dockSide?.()
@@ -565,6 +627,12 @@ export class SessionHub {
     switch (message.type) {
       case 'ready':
         void this.attach()
+        return
+      case 'pick':
+        void this.pickPaths()
+        return
+      case 'dropped':
+        this.addPaths(Array.isArray(message.paths) ? message.paths.filter((one): one is string => typeof one === 'string' && one !== '') : [])
         return
       case 'prompt':
         this.prompt(sessionId, message)
@@ -743,7 +811,7 @@ export class SessionHub {
         this.options.post(this.themeMessage())
         return
       case 'setTextSize':
-        this.settings.update({ textSize: typeof message.size === 'number' ? message.size : undefined })
+        this.settings.update({ textSize: ownSize(message.size) })
         this.options.post(this.typographyMessage())
         return
       case 'soundSettings':
@@ -755,11 +823,7 @@ export class SessionHub {
         })
         return
       case 'openFile':
-        this.options.editor?.openFile(
-          str(message.path),
-          typeof message.line === 'number' ? message.line : undefined,
-          typeof message.column === 'number' ? message.column : undefined,
-        )
+        this.openFile(message)
         return
       // Codeside never sends a usage report: the answer stays "declined" whatever the page says.
       case 'setUsageStats':
@@ -964,6 +1028,7 @@ export class SessionHub {
   // --- The page asks ------------------------------------------------------------
 
   private async attach(): Promise<void> {
+    const flags = this.readFlags()
     const auth = await this.authStatus()
     this.options.post([
       {
@@ -1005,7 +1070,7 @@ export class SessionHub {
     this.options.post(this.newTabDefaults())
     for (const tab of this.tabs.values()) if (tab.fast) this.options.post({ type: 'fastMode', sessionId: tab.id, on: true })
     void this.sendFiles(true)
-    void this.readFlags().then(() => this.sendModeAvailability())
+    void flags.then(() => this.sendModeAvailability())
     if (auth.loggedIn) void this.refreshModels()
   }
 
@@ -1135,11 +1200,13 @@ export class SessionHub {
   // --- Feedback ------------------------------------------------------------------
 
   private readCliVersion(): Promise<string> {
-    this.cliVersion ??= runCli(this.executable, ['--version'], this.options.cwd, '', 10_000).then((run) => {
-      if (!run.ok) this.cliVersion = undefined
+    if (this.cliVersion) return this.cliVersion
+    const version: Promise<string> = runCli(this.executable, ['--version'], this.options.cwd, '', 10_000).then((run) => {
+      if (!run.ok && this.cliVersion === version) this.cliVersion = undefined
       return run.ok ? run.stdout.trim() : ''
     })
-    return this.cliVersion
+    this.cliVersion = version
+    return version
   }
 
   private async sendDebugReport(sessionId: string): Promise<void> {
@@ -1180,12 +1247,24 @@ export class SessionHub {
     return this.settings.value.mode || defaultMode(this.options.cwd, this.settingSources())
   }
 
-  private async readFlags(): Promise<void> {
-    const [settingSources, allowBypass] = await Promise.all([
-      supportsFlag(this.executable, SETTING_SOURCES_FLAG),
-      supportsFlag(this.executable, ALLOW_BYPASS_FLAG),
-    ])
-    this.flags = { settingSources, allowBypass }
+  private readFlags(): Promise<void> {
+    const executable = this.executable
+    const read = Promise.all([
+      supportsFlag(executable, SETTING_SOURCES_FLAG),
+      supportsFlag(executable, ALLOW_BYPASS_FLAG),
+      supportsFlag(executable, PROMPT_SUGGESTIONS_FLAG),
+    ]).then(([settingSources, allowBypass, promptSuggestions]) => {
+      if (executable === this.executable) this.flags = { settingSources, allowBypass, promptSuggestions }
+    })
+    this.flagsRead = read
+    return read
+  }
+
+  /** The tab's process, raised once the flags are known. */
+  private async processFor(tab: Tab): Promise<ClaudeProcess | undefined> {
+    if (tab.process) return tab.process
+    await this.flagsRead
+    return tab.process ?? this.start(tab)
   }
 
   /** Whether "no questions" may be switched into: the CLI has to allow the switch, and no settings file forbid it. */
@@ -1463,13 +1542,13 @@ export class SessionHub {
     this.setStatus(tab, 'running')
 
     // Unsaved files are written first, so the agent reads what is on screen (see editor-sync in the original).
-    const saved = this.options.editor?.saveAll() ?? Promise.resolve()
-    void saved
+    const sent = (this.sending.get(sessionId) ?? Promise.resolve())
+      .then(() => this.options.editor?.saveAll())
       .catch((error) => this.options.log(`could not save files before the turn: ${String(error)}`))
       // The project as the turn finds it, before the agent can touch it; a message said into a turn keeps the turn's.
       .then(() => (steering ? undefined : this.photograph(tab, uuid)))
-      .then(() => {
-        const process = tab.process ?? this.start(tab)
+      .then(() => this.processFor(tab))
+      .then((process) => {
         if (!process) {
           this.setStatus(tab, 'idle')
           return
@@ -1479,6 +1558,11 @@ export class SessionHub {
           this.setStatus(tab, 'idle')
         }
       })
+      .catch((error) => this.options.log(`could not send the message: ${String(error)}`))
+    this.sending.set(sessionId, sent)
+    void sent.then(() => {
+      if (this.sending.get(sessionId) === sent) this.sending.delete(sessionId)
+    })
   }
 
   // --- The queue ------------------------------------------------------------------
@@ -1549,7 +1633,7 @@ export class SessionHub {
   private async mcpList(sessionId: string, ifRunning = false): Promise<void> {
     const tab = this.tabs.get(sessionId) ?? (ifRunning ? undefined : this.tab(sessionId))
     if (!tab || (ifRunning && !tab.process)) return
-    const process = tab.process ?? this.start(tab)
+    const process = await this.processFor(tab)
     if (!process) return
     const answer = await process.request('mcp_status', {}, 30_000)
     if (!answer.response) {
@@ -1575,7 +1659,7 @@ export class SessionHub {
   private async mcpReconnect(sessionId: string, name: string): Promise<void> {
     if (!name) return
     const tab = this.tab(sessionId)
-    const process = tab.process ?? this.start(tab)
+    const process = await this.processFor(tab)
     if (!process) return
     const answer = await process.request('mcp_reconnect', { serverName: name }, 30_000)
     if (!answer.response) {
@@ -1591,7 +1675,7 @@ export class SessionHub {
   private async mcpAuthenticate(sessionId: string, name: string): Promise<void> {
     if (!name) return
     const tab = this.tab(sessionId)
-    const process = tab.process ?? this.start(tab)
+    const process = await this.processFor(tab)
     if (!process) return
     const answer = await process.request('mcp_authenticate', { serverName: name }, 30_000)
     if (!answer.response) {
@@ -1732,7 +1816,7 @@ export class SessionHub {
       return
     }
     const tab = this.tab(sessionId)
-    const process = tab.process ?? this.start(tab)
+    const process = await this.processFor(tab)
     if (!process) return
     answer(this.codeAnswer(await process.request('rewind_files', { user_message_id: uuid, dry_run: true }, REWIND_TIMEOUT_MS)))
   }
@@ -1763,7 +1847,7 @@ export class SessionHub {
     if (conversation) this.carryOns.drop(sessionId)
     let stopped = false
     try {
-      const process = tab.process ?? this.start(tab)
+      const process = await this.processFor(tab)
       if (!process) return
       if (files) {
         const code = this.codeAnswer(await process.request('rewind_files', { user_message_id: uuid, dry_run: true }, REWIND_TIMEOUT_MS))
@@ -2075,7 +2159,7 @@ export class SessionHub {
   private async sideQuestion(sessionId: string, id: string, question: string, history: unknown): Promise<void> {
     if (!id || !question.trim() || this.asides.has(id)) return
     const tab = this.tab(sessionId)
-    const process = tab.process ?? this.start(tab)
+    const process = await this.processFor(tab)
     if (!process) return
     const requestId = randomUUID()
     this.asides.set(id, { tab, requestId })
@@ -2208,6 +2292,7 @@ export class SessionHub {
         ...(fileCheckpointing(this.options.cwd, this.settingSources()) ? { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' } : {}),
       },
       allowBypass: this.flags.allowBypass,
+      promptSuggestions: this.flags.promptSuggestions && promptSuggestions(this.options.cwd, this.settingSources()),
       onEvent: (event) => this.receive(tab, event),
       onStderr: (text) => {
         this.options.log(`claude stderr (${tab.id}): ${text.trim()}`)
@@ -2647,9 +2732,24 @@ export class SessionHub {
 
   private async setExecutablePath(path: string): Promise<void> {
     await this.options.editor?.setExecutablePath(path)
-    this.executable = path || 'claude'
-    this.modelsAsked = false
+    this.useExecutable(path, true)
     await this.sendAuth()
+  }
+
+  /** `codeside.claudePath` changed in VSCode's settings. */
+  executableChanged(path: string): void {
+    if (this.useExecutable(path)) void this.sendAuth()
+  }
+
+  /** New processes start from [path]; `force` reads its flags again even when it is the same one. */
+  private useExecutable(path: string, force = false): boolean {
+    const executable = path || 'claude'
+    if (!force && executable === this.executable) return false
+    this.executable = executable
+    this.cliVersion = undefined
+    this.modelsAsked = false
+    void this.sendModeAvailability()
+    return true
   }
 
   private historyMessage(): Message {
@@ -2959,7 +3059,7 @@ export class SessionHub {
       monoFamily: this.options.editor?.monoFamily() ?? '',
       uiFamily: '',
       lineHeight: 0,
-      ...(this.settings.value.textSize !== undefined ? { textSize: this.settings.value.textSize } : {}),
+      ...textSizes(this.options.editor?.fontSize?.(), this.settings.value.textSize),
     }
   }
 

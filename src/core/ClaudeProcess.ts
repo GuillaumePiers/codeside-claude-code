@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
+import { PROMPT_SUGGESTIONS_FLAG } from './CliHelp'
 
 /**
  * One running `claude` CLI process for one conversation (one tab).
@@ -25,6 +26,8 @@ export interface ClaudeProcessOptions {
   settingSources?: string
   /** Lets the conversation switch into "no questions" on the fly; only for a CLI that knows the flag. */
   allowBypass?: boolean
+  /** Asks for a guess at the person's next message after each turn; only for a CLI that knows the flag. */
+  promptSuggestions?: boolean
   /**
    * A one-off process for a single control request (the model catalogue before any conversation): no
    * hooks, MCP servers or skills to bring up, and nothing it could ask a person about.
@@ -74,6 +77,7 @@ export class ClaudeProcess {
     if (options.settingSources) args.push('--setting-sources', options.settingSources)
     if (options.appendSystemPrompt) args.push('--append-system-prompt', options.appendSystemPrompt)
     if (options.allowBypass) args.push('--allow-dangerously-skip-permissions')
+    if (options.promptSuggestions) args.push(PROMPT_SUGGESTIONS_FLAG, 'true')
     if (options.model) args.push('--model', options.model)
     // 'auto' leaves the choice to the CLI; 'ultracode' starts on xhigh and is switched on live (effortSettings).
     if (options.effort && options.effort !== 'auto') args.push('--effort', options.effort === 'ultracode' ? 'xhigh' : options.effort)
@@ -91,20 +95,26 @@ export class ClaudeProcess {
       shell: process.platform === 'win32',
     })
 
+    const read = (line: string): void => {
+      if (!line.trim()) return
+      try {
+        options.onEvent(JSON.parse(line) as Record<string, unknown>)
+      } catch {
+        options.onStderr(`unparsable line from claude: ${line.slice(0, 200)}`)
+      }
+    }
     this.child.stdout.setEncoding('utf8')
     this.child.stdout.on('data', (chunk: string) => {
       // A JSON line can arrive split over several chunks: keep the unfinished tail for the next one.
       this.pending += chunk
       const lines = this.pending.split('\n')
       this.pending = lines.pop() ?? ''
-      for (const line of lines) {
-        if (!line.trim()) continue
-        try {
-          options.onEvent(JSON.parse(line) as Record<string, unknown>)
-        } catch {
-          options.onStderr(`unparsable line from claude: ${line.slice(0, 200)}`)
-        }
-      }
+      for (const line of lines) read(line)
+    })
+    this.child.stdout.on('end', () => {
+      const last = this.pending
+      this.pending = ''
+      read(last)
     })
 
     // A write racing the process's exit fails with EPIPE; left unhandled it would take the extension host down.
@@ -113,14 +123,18 @@ export class ClaudeProcess {
     this.child.stderr.setEncoding('utf8')
     this.child.stderr.on('data', (chunk: string) => options.onStderr(chunk))
 
+    let exited = false
+    const exit = (code: number): void => {
+      this.endAll()
+      if (exited) return
+      exited = true
+      options.onExit(code)
+    }
     this.child.on('error', (error) => {
       options.onStderr(`claude could not start: ${error.message}`)
-      options.onExit(-1)
+      exit(-1)
     })
-    this.child.on('exit', (code) => {
-      this.endAll()
-      options.onExit(code ?? -1)
-    })
+    this.child.on('exit', (code) => exit(code ?? -1))
   }
 
   /** Writes one message to the CLI, in the format the SDK uses. */

@@ -800,6 +800,44 @@ describe('SessionHub', () => {
     expect(all('picked')).toEqual([{ type: 'picked', kind: 'file', value: outside }])
   })
 
+  it('hands two messages sent in a row to the process in the order they were sent', async () => {
+    let saves = 0
+    // The first save is the slow one: the second message must not overtake it.
+    const saveAll = () => new Promise<void>((resolve) => setTimeout(resolve, ++saves === 1 ? 150 : 0))
+    make({ editor: { ...editorStub(), saveAll } })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'first' })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: 'second' })
+    const echoes = () =>
+      all('agent').filter((m) => (m.event as Message).type === 'assistant').map(
+        (m) => ((m.event as { message: { content: { text: string }[] } }).message.content[0]?.text ?? ''),
+      )
+    await waitFor(() => (echoes().length === 2 ? true : undefined))
+    expect(echoes()).toEqual(['echo: first', 'echo: second'])
+  })
+
+  it('answers the paperclip with the paths chosen in the dialog, and a drop with the paths dropped', async () => {
+    fs.mkdirSync(path.join(project, 'docs'), { recursive: true })
+    fs.writeFileSync(path.join(project, 'a.ts'), '')
+    let chosen: string[] = [path.join(project, 'a.ts'), path.join(project, 'docs')]
+    make({ editor: { ...editorStub(), pickPaths: () => Promise.resolve(chosen) } }).handle({ type: 'ready' })
+    await waitFor(() => find('activeTab'))
+
+    posted = []
+    hub!.handle({ type: 'pick' })
+    await waitFor(() => (all('picked').length === 2 ? true : undefined))
+    expect(all('picked')).toEqual([
+      { type: 'picked', kind: 'file', value: 'a.ts' },
+      { type: 'picked', kind: 'dir', value: 'docs' },
+    ])
+
+    posted = []
+    chosen = []
+    hub!.handle({ type: 'pick' })
+    hub!.handle({ type: 'dropped', paths: [path.join(project, 'a.ts'), 42, path.join(project, 'gone.ts')] })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(all('picked')).toEqual([{ type: 'picked', kind: 'file', value: 'a.ts' }])
+  })
+
   it('puts the problems of a file in the field: the lines for one, the file for several', async () => {
     const file = path.join(project, 'src', 'a.ts')
     const problem = { line: 12, column: 5, endLine: 13, severity: 'error' as const, code: 'TS2322', source: 'ts', message: 'Bad type.' }
@@ -1241,6 +1279,53 @@ describe('SessionHub', () => {
     }
   })
 
+  it('asks for prompt suggestions and passes them on, unless turned off in the settings', async () => {
+    const argsFile = path.join(home, 'args.jsonl')
+    process.env.FAKE_CLAUDE_ARGS = argsFile
+    const launches = () => fs.readFileSync(argsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]).filter((a) => a.includes('--print') && !a.includes('--safe-mode'))
+    try {
+      make().handle({ type: 'ready' })
+      await waitFor(() => find('modeAvailability'))
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      expect(await waitFor(() => find('agent', (m) => (m.event as Message).type === 'prompt_suggestion'))).toMatchObject({
+        sessionId: 't1', event: { type: 'prompt_suggestion', suggestion: 'after hello' },
+      })
+      const first = launches()[0]
+      expect(first.slice(first.indexOf('--prompt-suggestions'), first.indexOf('--prompt-suggestions') + 2)).toEqual(['--prompt-suggestions', 'true'])
+
+      fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({ promptSuggestionEnabled: false }))
+      hub!.handle({ type: 'prompt', sessionId: 't2', id: 'p2', text: 'again' })
+      await waitFor(() => find('agent', (m) => m.sessionId === 't2' && (m.event as Message).type === 'result'))
+      expect(launches().at(-1)).not.toContain('--prompt-suggestions')
+    } finally {
+      delete process.env.FAKE_CLAUDE_ARGS
+    }
+  })
+
+  it('waits for the flags before the first launch, and reads them again for a new executable', async () => {
+    const argsFile = path.join(home, 'args.jsonl')
+    process.env.FAKE_CLAUDE_ARGS = argsFile
+    const launches = () => fs.readFileSync(argsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]).filter((a) => a.includes('--print') && !a.includes('--safe-mode'))
+    try {
+      make().handle({ type: 'ready' })
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      await waitFor(() => find('agent', (m) => m.sessionId === 't1' && (m.event as Message).type === 'result'))
+      expect(launches()[0]).toContain('--prompt-suggestions')
+
+      fs.rmSync(argsFile)
+      posted = []
+      make({ executable: path.join(home, 'no-claude-here'), editor: editorStub() }).handle({ type: 'ready' })
+      await waitFor(() => find('modeAvailability'))
+      hub!.handle({ type: 'setExecutablePath', path: fakeClaude() })
+      await waitFor(() => find('modeAvailability', (m) => m.bypassPermissions === true))
+      hub!.handle({ type: 'prompt', sessionId: 't2', id: 'p2', text: 'again' })
+      await waitFor(() => find('agent', (m) => m.sessionId === 't2' && (m.event as Message).type === 'result'))
+      expect(launches().at(-1)).toContain('--prompt-suggestions')
+    } finally {
+      delete process.env.FAKE_CLAUDE_ARGS
+    }
+  })
+
   const editorStub = (calls: { opened: string[]; notices: string[] } = { opened: [], notices: [] }) => ({
     isDark: () => true, language: () => 'en', monoFamily: () => '', snapshot: () => undefined,
     runInTerminal: () => Promise.resolve(), setExecutablePath: () => Promise.resolve(), trash: () => Promise.resolve(),
@@ -1248,6 +1333,27 @@ describe('SessionHub', () => {
     clipboardWrite: () => {}, isAway: () => false, playSound: () => {},
     clipboardRead: () => Promise.resolve('copied text'),
     notify: (text: string) => calls.notices.push(text),
+  })
+
+  it('opens a link at its place, finds the line it does not carry, and says when the file is gone', () => {
+    fs.mkdirSync(path.join(project, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(project, 'src', 'a.ts'), 'one\ntwo\n  const added = 1\n')
+    const opened: unknown[][] = []
+    make({ editor: { ...editorStub(), openFile: (...args: unknown[]) => void opened.push(args) } })
+    const full = path.join(project, 'src', 'a.ts')
+
+    hub!.handle({ type: 'openFile', path: 'src/a.ts', line: 2, column: 3, endLine: 3, endColumn: 4 })
+    hub!.handle({ type: 'openFile', path: full, find: 'const added = 1' })
+    hub!.handle({ type: 'openFile', path: 'src/a.ts', find: 'not in the file' })
+    expect(opened).toEqual([
+      [full, 2, 3, 3, 4],
+      [full, 3, undefined, undefined, undefined],
+      [full, undefined, undefined, undefined, undefined],
+    ])
+
+    hub!.handle({ type: 'openFile', path: 'src/gone.ts', line: 4 })
+    expect(opened).toHaveLength(3)
+    expect(find('fileMissing')).toEqual({ type: 'fileMissing', path: 'src/gone.ts' })
   })
 
   it('previews and rewinds a conversation, code and queue included', async () => {
