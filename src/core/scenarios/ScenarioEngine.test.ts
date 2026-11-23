@@ -171,6 +171,17 @@ describe('ScenarioEngine', () => {
     expect(run.rested).toBeGreaterThan(0)
   })
 
+  it('carries a card on only once the turn its pause cut short has closed', async () => {
+    const going = start(scenario([stage('a', [card('c1', 'HANG here, SLOW-RESUME')])]))
+    await waitFor(() => (going.run.steps[0]?.state === 'running' ? true : undefined), 10_000)
+    going.pause()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    going.resume()
+    const run = await end()
+    expect(run.state).toBe('done')
+    expect(run.steps[0]?.summary).toMatch(/^did: Carry on from where you stopped\./)
+  })
+
   it('puts the question to the head again when it was paused waiting on its answer', async () => {
     const going = start(scenario([stage('a', [card('c1', 'look')])], { briefing: 'SLOW-HEAD' }))
     await waitFor(() => (going.run.headConversationId ? true : undefined), 10_000)
