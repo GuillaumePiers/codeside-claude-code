@@ -13,6 +13,7 @@ if (process.env.FAKE_CLAUDE_ARGS) fs.appendFileSync(process.env.FAKE_CLAUDE_ARGS
 
 // While an event is being written in two halves, every other line waits: the real CLI writes whole lines.
 let held
+let echoes = Promise.resolve()
 const out = (value) => {
   const line = (typeof value === 'string' ? value : JSON.stringify(value)) + '\n'
   if (held) held.push(line)
@@ -562,16 +563,22 @@ lines.on('line', (line) => {
     }, text.includes('very slow') ? 3000 : 300)
     return
   }
-  // Split one event over two writes, as a pipe may.
+  // Split one event over two writes, as a pipe may. A message said during an echo is answered after it.
   const event = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `echo: ${text}` }] } })
-  held = []
-  process.stdout.write(event.slice(0, 10))
-  setTimeout(() => {
-    process.stdout.write(event.slice(10) + '\n')
-    const waiting = held
-    held = undefined
-    for (const line of waiting) process.stdout.write(line)
-    out({ type: 'result', subtype: 'success', session_id: session })
-    if (args.includes('--prompt-suggestions')) out({ type: 'prompt_suggestion', suggestion: `after ${text}`, session_id: session })
-  }, 20)
+  echoes = echoes.then(
+    () =>
+      new Promise((resolve) => {
+        held = []
+        process.stdout.write(event.slice(0, 10))
+        setTimeout(() => {
+          process.stdout.write(event.slice(10) + '\n')
+          const waiting = held
+          held = undefined
+          for (const line of waiting) process.stdout.write(line)
+          out({ type: 'result', subtype: 'success', session_id: session })
+          if (args.includes('--prompt-suggestions')) out({ type: 'prompt_suggestion', suggestion: `after ${text}`, session_id: session })
+          resolve()
+        }, 20)
+      }),
+  )
 })

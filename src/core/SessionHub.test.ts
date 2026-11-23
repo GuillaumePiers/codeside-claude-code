@@ -800,6 +800,21 @@ describe('SessionHub', () => {
     expect(all('picked')).toEqual([{ type: 'picked', kind: 'file', value: outside }])
   })
 
+  it('hands two messages sent in a row to the process in the order they were sent', async () => {
+    let saves = 0
+    // The first save is the slow one: the second message must not overtake it.
+    const saveAll = () => new Promise<void>((resolve) => setTimeout(resolve, ++saves === 1 ? 150 : 0))
+    make({ editor: { ...editorStub(), saveAll } })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'first' })
+    hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p2', text: 'second' })
+    const echoes = () =>
+      all('agent').filter((m) => (m.event as Message).type === 'assistant').map(
+        (m) => ((m.event as { message: { content: { text: string }[] } }).message.content[0]?.text ?? ''),
+      )
+    await waitFor(() => (echoes().length === 2 ? true : undefined))
+    expect(echoes()).toEqual(['echo: first', 'echo: second'])
+  })
+
   it('answers the paperclip with the paths chosen in the dialog, and a drop with the paths dropped', async () => {
     fs.mkdirSync(path.join(project, 'docs'), { recursive: true })
     fs.writeFileSync(path.join(project, 'a.ts'), '')
@@ -809,7 +824,7 @@ describe('SessionHub', () => {
 
     posted = []
     hub!.handle({ type: 'pick' })
-    await waitFor(() => all('picked').length === 2)
+    await waitFor(() => (all('picked').length === 2 ? true : undefined))
     expect(all('picked')).toEqual([
       { type: 'picked', kind: 'file', value: 'a.ts' },
       { type: 'picked', kind: 'dir', value: 'docs' },

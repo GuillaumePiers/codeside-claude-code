@@ -285,6 +285,8 @@ export class SessionHub {
   private readonly queue = new SessionQueue()
   /** Side questions still out, by the page's id: the tab and the control request answering it. */
   private readonly asides = new Map<string, { tab: Tab; requestId: string }>()
+  /** By tab, the last message on its way to the process: the next one waits for it, so they arrive in order. */
+  private readonly sending = new Map<string, Promise<void>>()
   /** Launch flags the installed CLI knows, read from its --help when the page opens. */
   private flags = { settingSources: false, allowBypass: false, promptSuggestions: false }
   /** Asked once; a miss lets the next sign-in check ask again. */
@@ -1492,8 +1494,8 @@ export class SessionHub {
     this.setStatus(tab, 'running')
 
     // Unsaved files are written first, so the agent reads what is on screen (see editor-sync in the original).
-    const saved = this.options.editor?.saveAll() ?? Promise.resolve()
-    void saved
+    const sent = (this.sending.get(sessionId) ?? Promise.resolve())
+      .then(() => this.options.editor?.saveAll())
       .catch((error) => this.options.log(`could not save files before the turn: ${String(error)}`))
       // The project as the turn finds it, before the agent can touch it; a message said into a turn keeps the turn's.
       .then(() => (steering ? undefined : this.photograph(tab, uuid)))
@@ -1508,6 +1510,11 @@ export class SessionHub {
           this.setStatus(tab, 'idle')
         }
       })
+      .catch((error) => this.options.log(`could not send the message: ${String(error)}`))
+    this.sending.set(sessionId, sent)
+    void sent.then(() => {
+      if (this.sending.get(sessionId) === sent) this.sending.delete(sessionId)
+    })
   }
 
   // --- The queue ------------------------------------------------------------------
