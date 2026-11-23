@@ -25,6 +25,11 @@ describe('runShell', () => {
     expect(result.stderr).toBe('before\nTimed out after 0s and was killed.')
   })
 
+  it('keeps a character whose bytes arrive in two pieces', async () => {
+    const result = await runShell(`printf '\\303'; sleep 0.2; printf '\\251t\\303'; sleep 0.2; printf '\\251'`, tempDir(), 10_000, '/bin/sh')
+    expect(result.stdout).toBe('été')
+  })
+
   it('cuts a very long output', async () => {
     const result = await runShell(`head -c ${MAX_OUTPUT_CHARS + 500} /dev/zero | tr '\\\\0' a`, tempDir(), 10_000, '/bin/sh')
     expect(result.stdout.endsWith('\n… output truncated')).toBe(true)
