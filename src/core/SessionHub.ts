@@ -156,6 +156,8 @@ export interface HubOptions {
     /** The keyboard shortcuts editor, filtered down to the panel's own keys. */
     openKeymap?: () => void
     openFile: (filePath: string, line?: number, column?: number) => void
+    /** The editor's open dialog, files and folders, several at once; the paths chosen, none when cancelled. */
+    pickPaths?: () => Promise<string[]>
     /** VSCode's diff: [before] on the left, the file itself on the right - or nothing, for a file that is gone. */
     openDiff?: (filePath: string, before: string, exists: boolean) => void
     /** The line in VSCode's status bar, said when it changes; undefined hides it (see StatusSummary.ts). */
@@ -519,6 +521,17 @@ export class SessionHub {
     if (picked.length > 0) this.toField(picked)
   }
 
+  /** The paperclip by the input field: the editor's dialog, each path chosen as a chip. */
+  private async pickPaths(): Promise<void> {
+    const pick = this.options.editor?.pickPaths
+    if (!pick) return
+    try {
+      this.addPaths(await pick())
+    } catch (error) {
+      this.options.log(`the file dialog failed: ${String(error)}`)
+    }
+  }
+
   /**
    * "Fix with Codeside": the problems VSCode reports in a file, put in the input field to be read before sending -
    * the lines they stand on as a chip for one, the file for several, then what they say.
@@ -574,6 +587,12 @@ export class SessionHub {
     switch (message.type) {
       case 'ready':
         void this.attach()
+        return
+      case 'pick':
+        void this.pickPaths()
+        return
+      case 'dropped':
+        this.addPaths(Array.isArray(message.paths) ? message.paths.filter((one): one is string => typeof one === 'string' && one !== '') : [])
         return
       case 'prompt':
         this.prompt(sessionId, message)

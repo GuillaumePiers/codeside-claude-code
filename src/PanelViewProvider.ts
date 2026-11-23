@@ -157,6 +157,15 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
             .replace(/^['"]|['"]$/g, ''),
         fontSize: () => vscode.workspace.getConfiguration('editor').get<unknown>('fontSize'),
         openFile: (filePath, line, column) => void this.openFile(filePath, line, column),
+        pickPaths: async () =>
+          ((await vscode.window.showOpenDialog({
+            canSelectFiles: true,
+            canSelectFolders: true,
+            canSelectMany: true,
+            defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
+          })) ?? [])
+            .filter((uri) => uri.scheme === 'file')
+            .map((uri) => uri.fsPath),
         openDiff: (filePath, before, exists) => void this.diffs.open(filePath, before, exists),
         statusSummary: (summary) => this.statusBar.show(summary),
         idleSleepMinutes: () => vscode.workspace.getConfiguration('codeside').get<unknown>('idleSleepMinutes'),

@@ -800,6 +800,29 @@ describe('SessionHub', () => {
     expect(all('picked')).toEqual([{ type: 'picked', kind: 'file', value: outside }])
   })
 
+  it('answers the paperclip with the paths chosen in the dialog, and a drop with the paths dropped', async () => {
+    fs.mkdirSync(path.join(project, 'docs'), { recursive: true })
+    fs.writeFileSync(path.join(project, 'a.ts'), '')
+    let chosen: string[] = [path.join(project, 'a.ts'), path.join(project, 'docs')]
+    make({ editor: { ...editorStub(), pickPaths: () => Promise.resolve(chosen) } }).handle({ type: 'ready' })
+    await waitFor(() => find('activeTab'))
+
+    posted = []
+    hub!.handle({ type: 'pick' })
+    await waitFor(() => all('picked').length === 2)
+    expect(all('picked')).toEqual([
+      { type: 'picked', kind: 'file', value: 'a.ts' },
+      { type: 'picked', kind: 'dir', value: 'docs' },
+    ])
+
+    posted = []
+    chosen = []
+    hub!.handle({ type: 'pick' })
+    hub!.handle({ type: 'dropped', paths: [path.join(project, 'a.ts'), 42, path.join(project, 'gone.ts')] })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(all('picked')).toEqual([{ type: 'picked', kind: 'file', value: 'a.ts' }])
+  })
+
   it('puts the problems of a file in the field: the lines for one, the file for several', async () => {
     const file = path.join(project, 'src', 'a.ts')
     const problem = { line: 12, column: 5, endLine: 13, severity: 'error' as const, code: 'TS2322', source: 'ts', message: 'Bad type.' }
