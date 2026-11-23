@@ -140,6 +140,11 @@ describe('paceColor', () => {
     expect(paceColor(80, inHours(2.5), FIVE_HOUR_MS)).toBe('var(--acc-gauge-3)')
   })
 
+  it('leaves a little use at the start of a window green', () => {
+    expect(paceColor(8, inHours(4.9), FIVE_HOUR_MS)).toBe('var(--acc-gauge-1)')
+    expect(paceColor(15, inHours(4.9), FIVE_HOUR_MS)).toBe('var(--acc-gauge-2)')
+  })
+
   it('keeps an absolute ceiling: at the limit, time no longer saves anyone', () => {
     // The window is nearly over, so spending nearly all of it is exactly on plan - the pace alone
     // would paint both of these green. The ceiling overrules it: at 90% orange, at 96% red.
