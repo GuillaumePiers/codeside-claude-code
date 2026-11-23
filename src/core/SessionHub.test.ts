@@ -1335,6 +1335,27 @@ describe('SessionHub', () => {
     notify: (text: string) => calls.notices.push(text),
   })
 
+  it('opens a link at its place, finds the line it does not carry, and says when the file is gone', () => {
+    fs.mkdirSync(path.join(project, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(project, 'src', 'a.ts'), 'one\ntwo\n  const added = 1\n')
+    const opened: unknown[][] = []
+    make({ editor: { ...editorStub(), openFile: (...args: unknown[]) => void opened.push(args) } })
+    const full = path.join(project, 'src', 'a.ts')
+
+    hub!.handle({ type: 'openFile', path: 'src/a.ts', line: 2, column: 3, endLine: 3, endColumn: 4 })
+    hub!.handle({ type: 'openFile', path: full, find: 'const added = 1' })
+    hub!.handle({ type: 'openFile', path: 'src/a.ts', find: 'not in the file' })
+    expect(opened).toEqual([
+      [full, 2, 3, 3, 4],
+      [full, 3, undefined, undefined, undefined],
+      [full, undefined, undefined, undefined, undefined],
+    ])
+
+    hub!.handle({ type: 'openFile', path: 'src/gone.ts', line: 4 })
+    expect(opened).toHaveLength(3)
+    expect(find('fileMissing')).toEqual({ type: 'fileMissing', path: 'src/gone.ts' })
+  })
+
   it('previews and rewinds a conversation, code and queue included', async () => {
     const saved = process.env.CLAUDE_CONFIG_DIR
     make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'first' })

@@ -155,7 +155,8 @@ export interface HubOptions {
     notify?: (text: string) => void
     /** The keyboard shortcuts editor, filtered down to the panel's own keys. */
     openKeymap?: () => void
-    openFile: (filePath: string, line?: number, column?: number) => void
+    /** Lines and columns from 1; with an end, the range is selected. */
+    openFile: (filePath: string, line?: number, column?: number, endLine?: number, endColumn?: number) => void
     /** The editor's open dialog, files and folders, several at once; the paths chosen, none when cancelled. */
     pickPaths?: () => Promise<string[]>
     /** VSCode's diff: [before] on the left, the file itself on the right - or nothing, for a file that is gone. */
@@ -174,6 +175,24 @@ export interface HubOptions {
 }
 
 type Message = Record<string, unknown> & { type?: string }
+
+/** Beyond this a file is not read to look a line up in. */
+const FIND_MAX_BYTES = 5_000_000
+
+/** The 1-based line [text] starts on in [file]; undefined when it is not there or the file cannot be read. */
+const lineOf = (file: string, text: string): number | undefined => {
+  const wanted = text.trim()
+  if (!wanted) return undefined
+  try {
+    const stat = fs.statSync(file)
+    if (!stat.isFile() || stat.size > FIND_MAX_BYTES) return undefined
+    const content = fs.readFileSync(file, 'utf8')
+    const at = content.indexOf(wanted)
+    return at < 0 ? undefined : content.slice(0, at).split('\n').length
+  } catch {
+    return undefined
+  }
+}
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 
@@ -525,6 +544,23 @@ export class SessionHub {
     if (picked.length > 0) this.toField(picked)
   }
 
+  /**
+   * A link in the panel: the path as the agent wrote it, from the project or absolute. A path with nothing
+   * behind it is said back to this panel (`fileMissing`); `find` places a link that carries no line.
+   */
+  private openFile(message: Message): void {
+    const given = str(message.path)
+    if (!given) return
+    const full = path.resolve(this.options.cwd, given)
+    if (!fs.existsSync(full)) {
+      this.options.post({ type: 'fileMissing', path: given })
+      return
+    }
+    const position = (value: unknown): number | undefined => (typeof value === 'number' && value >= 1 ? value : undefined)
+    const line = position(message.line) ?? lineOf(full, str(message.find))
+    this.options.editor?.openFile(full, line, position(message.column), position(message.endLine), position(message.endColumn))
+  }
+
   /** The paperclip by the input field: the editor's dialog, each path chosen as a chip. */
   private async pickPaths(): Promise<void> {
     const pick = this.options.editor?.pickPaths
@@ -787,11 +823,7 @@ export class SessionHub {
         })
         return
       case 'openFile':
-        this.options.editor?.openFile(
-          str(message.path),
-          typeof message.line === 'number' ? message.line : undefined,
-          typeof message.column === 'number' ? message.column : undefined,
-        )
+        this.openFile(message)
         return
       // Codeside never sends a usage report: the answer stays "declined" whatever the page says.
       case 'setUsageStats':
