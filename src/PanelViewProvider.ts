@@ -155,6 +155,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
             .split(',')[0]
             .trim()
             .replace(/^['"]|['"]$/g, ''),
+        fontSize: () => vscode.workspace.getConfiguration('editor').get<unknown>('fontSize'),
         openFile: (filePath, line, column) => void this.openFile(filePath, line, column),
         openDiff: (filePath, before, exists) => void this.diffs.open(filePath, before, exists),
         statusSummary: (summary) => this.statusBar.show(summary),
@@ -181,6 +182,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     const themeListener = vscode.window.onDidChangeActiveColorTheme(() => hub.themeChanged())
     const dockListener = vscode.workspace.onDidChangeConfiguration((change) => {
       if (change.affectsConfiguration('codeside.dockSide') || change.affectsConfiguration('workbench.sideBar.location')) hub.dockChanged()
+      if (change.affectsConfiguration('editor.fontSize') || change.affectsConfiguration('editor.fontFamily')) hub.fontChanged()
     })
     // The chip next to the input field follows the editor, after 150 ms of quiet: dragging a selection
     // over forty lines would otherwise be forty messages.

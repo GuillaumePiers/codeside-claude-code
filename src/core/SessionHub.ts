@@ -60,6 +60,7 @@ import { type Snapshot, footprint, takeSnapshot } from './TurnFootprint'
 import { Footprints, isPrompt } from './Footprints'
 import { projectKey } from './scenarios/RunStore'
 import { type RunFacts, type StatusSummary, type TabFacts, statusSummary } from './StatusSummary'
+import { ownSize, textSizes } from './Typography'
 import {
   ASK_DISMISSED,
   ASK_TOOL,
@@ -135,6 +136,8 @@ export interface HubOptions {
     language: () => string
     /** The editor's code font, used for code in the panel. */
     monoFamily: () => string
+    /** The editor's font size, which the panel follows until it is given a size of its own. */
+    fontSize?: () => unknown
     /** What the editor shows right now, or undefined when no file the agent can read is open. */
     snapshot: () => EditorSnapshot | undefined
     /** Runs a command in a terminal the person can see, with [env] added; resolves when that terminal is closed. */
@@ -552,6 +555,11 @@ export class SessionHub {
     this.options.post(this.themeMessage())
   }
 
+  /** The editor's font changed: the panel follows its size unless it has one of its own. */
+  fontChanged(): void {
+    this.options.post(this.typographyMessage())
+  }
+
   /** The panel was moved to another side, or the side it is taken to stand on was changed in the settings. */
   dockChanged(): void {
     const side = this.options.editor?.dockSide?.()
@@ -743,7 +751,7 @@ export class SessionHub {
         this.options.post(this.themeMessage())
         return
       case 'setTextSize':
-        this.settings.update({ textSize: typeof message.size === 'number' ? message.size : undefined })
+        this.settings.update({ textSize: ownSize(message.size) })
         this.options.post(this.typographyMessage())
         return
       case 'soundSettings':
@@ -2959,7 +2967,7 @@ export class SessionHub {
       monoFamily: this.options.editor?.monoFamily() ?? '',
       uiFamily: '',
       lineHeight: 0,
-      ...(this.settings.value.textSize !== undefined ? { textSize: this.settings.value.textSize } : {}),
+      ...textSizes(this.options.editor?.fontSize?.(), this.settings.value.textSize),
     }
   }
 

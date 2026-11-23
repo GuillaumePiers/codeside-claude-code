@@ -9,8 +9,9 @@ The original software is licensed under the Elastic License 2.0 (see LICENSE),
 whose copyright and license notices are kept unchanged. The interface in
 `webview/` comes from the original project; the changes made for VSCode are:
 
-- `webview/src/vscodeHost.ts` (new): connects the interface to a VSCode webview, plays alert sounds and
-  marks the page's clipboard as native.
+- `webview/src/vscodeHost.ts` (new): connects the interface to a VSCode webview, plays alert sounds,
+  marks the page's clipboard as native and scales the page from the panel's text size (CSS `zoom`, where
+  the JetBrains shell used its browser's zoom).
 - `webview/public/sounds/` (added): the alert sounds, served with the page.
 - `webview/src/bridge.ts`: loads the file above; declares the native-clipboard mark.
 - `webview/src/clipboard.ts`: the Linux clipboard bridge stays off where the host marks its clipboard as

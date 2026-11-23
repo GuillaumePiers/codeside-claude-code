@@ -11,6 +11,8 @@
  * file does nothing.
  */
 
+import { DESIGN_SIZE } from './textSize'
+
 declare global {
   interface Window {
     acquireVsCodeApi?: () => { postMessage: (message: unknown) => void }
@@ -26,8 +28,22 @@ const playSound = (file: string, volume: number): void => {
   })
 }
 
+/**
+ * The page is drawn at a design size and scaled as a whole, as the JetBrains shell does with its
+ * browser's zoom: paddings, chips and icons grow with the text. A VSCode webview has no zoom of its own.
+ */
+const applyScale = (message: unknown): void => {
+  if (!message || typeof message !== 'object') return
+  const { type, size } = message as { type?: unknown; size?: unknown }
+  if (type !== 'typography' || typeof size !== 'number' || !(size > 0)) return
+  document.documentElement.style.setProperty('zoom', String(textScale(size)))
+}
+
+/** How many times the page is scaled for a text size: against its design size, within sane bounds. */
+export const textScale = (size: number): number => Math.min(2.5, Math.max(0.6, size / DESIGN_SIZE))
+
 const install = (): void => {
-  if (typeof window.acquireVsCodeApi !== 'function') return
+  if (typeof window === 'undefined' || typeof window.acquireVsCodeApi !== 'function') return
 
   const vscode = window.acquireVsCodeApi()
 
@@ -44,6 +60,8 @@ const install = (): void => {
       return
     }
     // The extension sends either one message or a batch, exactly as the original shell did.
+    if (Array.isArray(event.data)) event.data.forEach(applyScale)
+    else applyScale(event.data)
     window.__accReceive?.(event.data)
   })
 
