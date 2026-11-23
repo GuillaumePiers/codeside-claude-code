@@ -289,6 +289,8 @@ export class SessionHub {
   private readonly sending = new Map<string, Promise<void>>()
   /** Launch flags the installed CLI knows, read from its --help when the page opens. */
   private flags = { settingSources: false, allowBypass: false, promptSuggestions: false }
+  /** The last reading of the flags: a process waits for it, or it would start without them. */
+  private flagsRead: Promise<void> = Promise.resolve()
   /** Asked once; a miss lets the next sign-in check ask again. */
   private modelsAsked = false
   private filesSentAt = 0
@@ -994,6 +996,7 @@ export class SessionHub {
   // --- The page asks ------------------------------------------------------------
 
   private async attach(): Promise<void> {
+    const flags = this.readFlags()
     const auth = await this.authStatus()
     this.options.post([
       {
@@ -1035,7 +1038,7 @@ export class SessionHub {
     this.options.post(this.newTabDefaults())
     for (const tab of this.tabs.values()) if (tab.fast) this.options.post({ type: 'fastMode', sessionId: tab.id, on: true })
     void this.sendFiles(true)
-    void this.readFlags().then(() => this.sendModeAvailability())
+    void flags.then(() => this.sendModeAvailability())
     if (auth.loggedIn) void this.refreshModels()
   }
 
@@ -1165,11 +1168,13 @@ export class SessionHub {
   // --- Feedback ------------------------------------------------------------------
 
   private readCliVersion(): Promise<string> {
-    this.cliVersion ??= runCli(this.executable, ['--version'], this.options.cwd, '', 10_000).then((run) => {
-      if (!run.ok) this.cliVersion = undefined
+    if (this.cliVersion) return this.cliVersion
+    const version: Promise<string> = runCli(this.executable, ['--version'], this.options.cwd, '', 10_000).then((run) => {
+      if (!run.ok && this.cliVersion === version) this.cliVersion = undefined
       return run.ok ? run.stdout.trim() : ''
     })
-    return this.cliVersion
+    this.cliVersion = version
+    return version
   }
 
   private async sendDebugReport(sessionId: string): Promise<void> {
@@ -1210,13 +1215,24 @@ export class SessionHub {
     return this.settings.value.mode || defaultMode(this.options.cwd, this.settingSources())
   }
 
-  private async readFlags(): Promise<void> {
-    const [settingSources, allowBypass, promptSuggestions] = await Promise.all([
-      supportsFlag(this.executable, SETTING_SOURCES_FLAG),
-      supportsFlag(this.executable, ALLOW_BYPASS_FLAG),
-      supportsFlag(this.executable, PROMPT_SUGGESTIONS_FLAG),
-    ])
-    this.flags = { settingSources, allowBypass, promptSuggestions }
+  private readFlags(): Promise<void> {
+    const executable = this.executable
+    const read = Promise.all([
+      supportsFlag(executable, SETTING_SOURCES_FLAG),
+      supportsFlag(executable, ALLOW_BYPASS_FLAG),
+      supportsFlag(executable, PROMPT_SUGGESTIONS_FLAG),
+    ]).then(([settingSources, allowBypass, promptSuggestions]) => {
+      if (executable === this.executable) this.flags = { settingSources, allowBypass, promptSuggestions }
+    })
+    this.flagsRead = read
+    return read
+  }
+
+  /** The tab's process, raised once the flags are known. */
+  private async processFor(tab: Tab): Promise<ClaudeProcess | undefined> {
+    if (tab.process) return tab.process
+    await this.flagsRead
+    return tab.process ?? this.start(tab)
   }
 
   /** Whether "no questions" may be switched into: the CLI has to allow the switch, and no settings file forbid it. */
@@ -1499,8 +1515,8 @@ export class SessionHub {
       .catch((error) => this.options.log(`could not save files before the turn: ${String(error)}`))
       // The project as the turn finds it, before the agent can touch it; a message said into a turn keeps the turn's.
       .then(() => (steering ? undefined : this.photograph(tab, uuid)))
-      .then(() => {
-        const process = tab.process ?? this.start(tab)
+      .then(() => this.processFor(tab))
+      .then((process) => {
         if (!process) {
           this.setStatus(tab, 'idle')
           return
@@ -1585,7 +1601,7 @@ export class SessionHub {
   private async mcpList(sessionId: string, ifRunning = false): Promise<void> {
     const tab = this.tabs.get(sessionId) ?? (ifRunning ? undefined : this.tab(sessionId))
     if (!tab || (ifRunning && !tab.process)) return
-    const process = tab.process ?? this.start(tab)
+    const process = await this.processFor(tab)
     if (!process) return
     const answer = await process.request('mcp_status', {}, 30_000)
     if (!answer.response) {
@@ -1611,7 +1627,7 @@ export class SessionHub {
   private async mcpReconnect(sessionId: string, name: string): Promise<void> {
     if (!name) return
     const tab = this.tab(sessionId)
-    const process = tab.process ?? this.start(tab)
+    const process = await this.processFor(tab)
     if (!process) return
     const answer = await process.request('mcp_reconnect', { serverName: name }, 30_000)
     if (!answer.response) {
@@ -1627,7 +1643,7 @@ export class SessionHub {
   private async mcpAuthenticate(sessionId: string, name: string): Promise<void> {
     if (!name) return
     const tab = this.tab(sessionId)
-    const process = tab.process ?? this.start(tab)
+    const process = await this.processFor(tab)
     if (!process) return
     const answer = await process.request('mcp_authenticate', { serverName: name }, 30_000)
     if (!answer.response) {
@@ -1768,7 +1784,7 @@ export class SessionHub {
       return
     }
     const tab = this.tab(sessionId)
-    const process = tab.process ?? this.start(tab)
+    const process = await this.processFor(tab)
     if (!process) return
     answer(this.codeAnswer(await process.request('rewind_files', { user_message_id: uuid, dry_run: true }, REWIND_TIMEOUT_MS)))
   }
@@ -1799,7 +1815,7 @@ export class SessionHub {
     if (conversation) this.carryOns.drop(sessionId)
     let stopped = false
     try {
-      const process = tab.process ?? this.start(tab)
+      const process = await this.processFor(tab)
       if (!process) return
       if (files) {
         const code = this.codeAnswer(await process.request('rewind_files', { user_message_id: uuid, dry_run: true }, REWIND_TIMEOUT_MS))
@@ -2111,7 +2127,7 @@ export class SessionHub {
   private async sideQuestion(sessionId: string, id: string, question: string, history: unknown): Promise<void> {
     if (!id || !question.trim() || this.asides.has(id)) return
     const tab = this.tab(sessionId)
-    const process = tab.process ?? this.start(tab)
+    const process = await this.processFor(tab)
     if (!process) return
     const requestId = randomUUID()
     this.asides.set(id, { tab, requestId })
@@ -2684,9 +2700,24 @@ export class SessionHub {
 
   private async setExecutablePath(path: string): Promise<void> {
     await this.options.editor?.setExecutablePath(path)
-    this.executable = path || 'claude'
-    this.modelsAsked = false
+    this.useExecutable(path, true)
     await this.sendAuth()
+  }
+
+  /** `codeside.claudePath` changed in VSCode's settings. */
+  executableChanged(path: string): void {
+    if (this.useExecutable(path)) void this.sendAuth()
+  }
+
+  /** New processes start from [path]; `force` reads its flags again even when it is the same one. */
+  private useExecutable(path: string, force = false): boolean {
+    const executable = path || 'claude'
+    if (!force && executable === this.executable) return false
+    this.executable = executable
+    this.cliVersion = undefined
+    this.modelsAsked = false
+    void this.sendModeAvailability()
+    return true
   }
 
   private historyMessage(): Message {

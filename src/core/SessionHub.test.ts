@@ -1302,6 +1302,30 @@ describe('SessionHub', () => {
     }
   })
 
+  it('waits for the flags before the first launch, and reads them again for a new executable', async () => {
+    const argsFile = path.join(home, 'args.jsonl')
+    process.env.FAKE_CLAUDE_ARGS = argsFile
+    const launches = () => fs.readFileSync(argsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]).filter((a) => a.includes('--print') && !a.includes('--safe-mode'))
+    try {
+      make().handle({ type: 'ready' })
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      await waitFor(() => find('agent', (m) => m.sessionId === 't1' && (m.event as Message).type === 'result'))
+      expect(launches()[0]).toContain('--prompt-suggestions')
+
+      fs.rmSync(argsFile)
+      posted = []
+      make({ executable: path.join(home, 'no-claude-here'), editor: editorStub() }).handle({ type: 'ready' })
+      await waitFor(() => find('modeAvailability'))
+      hub!.handle({ type: 'setExecutablePath', path: fakeClaude() })
+      await waitFor(() => find('modeAvailability', (m) => m.bypassPermissions === true))
+      hub!.handle({ type: 'prompt', sessionId: 't2', id: 'p2', text: 'again' })
+      await waitFor(() => find('agent', (m) => m.sessionId === 't2' && (m.event as Message).type === 'result'))
+      expect(launches().at(-1)).toContain('--prompt-suggestions')
+    } finally {
+      delete process.env.FAKE_CLAUDE_ARGS
+    }
+  })
+
   const editorStub = (calls: { opened: string[]; notices: string[] } = { opened: [], notices: [] }) => ({
     isDark: () => true, language: () => 'en', monoFamily: () => '', snapshot: () => undefined,
     runInTerminal: () => Promise.resolve(), setExecutablePath: () => Promise.resolve(), trash: () => Promise.resolve(),

@@ -192,6 +192,9 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     const dockListener = vscode.workspace.onDidChangeConfiguration((change) => {
       if (change.affectsConfiguration('codeside.dockSide') || change.affectsConfiguration('workbench.sideBar.location')) hub.dockChanged()
       if (change.affectsConfiguration('editor.fontSize') || change.affectsConfiguration('editor.fontFamily')) hub.fontChanged()
+      if (change.affectsConfiguration('codeside.claudePath')) {
+        hub.executableChanged(vscode.workspace.getConfiguration('codeside').get<string>('claudePath') || '')
+      }
     })
     // The chip next to the input field follows the editor, after 150 ms of quiet: dragging a selection
     // over forty lines would otherwise be forty messages.
