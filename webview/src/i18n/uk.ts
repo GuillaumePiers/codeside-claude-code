@@ -2289,6 +2289,10 @@ export const uk: Dict = {
     cliSilent: 'CLI claude не відповів.',
     scenariosUnwritable: 'Тут не можна писати сценарії.',
     scenarioDraftFailed: 'Не вдалося написати сценарій.',
+    improveEmpty: 'У полі немає чого переписувати.',
+    improveNeedsUpdate: 'Потрібна новіша версія Claude Code - оновіть її та спробуйте ще раз.',
+    improveNoAnswer: 'Переписаний текст не повернувся.',
+    modelSwitchFailed: 'Не вдалося змінити модель.',
   },
   stats: {
     title: 'СТАТИСТИКА',

@@ -2246,6 +2246,10 @@ export const ru: Dict = {
     cliSilent: 'CLI claude не ответил.',
     scenariosUnwritable: 'Здесь нельзя писать сценарии.',
     scenarioDraftFailed: 'Не удалось написать сценарий.',
+    improveEmpty: 'В поле нечего переписывать.',
+    improveNeedsUpdate: 'Нужна более новая версия Claude Code - обновите её и попробуйте ещё раз.',
+    improveNoAnswer: 'Переписанный текст не вернулся.',
+    modelSwitchFailed: 'Не удалось сменить модель.',
   },
   stats: {
     title: 'СТАТИСТИКА',

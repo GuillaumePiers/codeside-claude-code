@@ -135,6 +135,9 @@ export class ClaudeProcess {
       exit(-1)
     })
     this.child.on('exit', (code) => exit(code ?? -1))
+
+    // No flag says ultracode: it is switched on over the control channel once the process is up.
+    if (options.effort === 'ultracode') void this.control('apply_flag_settings', { settings: ClaudeProcess.effortSettings('ultracode') })
   }
 
   /** Writes one message to the CLI, in the format the SDK uses. */

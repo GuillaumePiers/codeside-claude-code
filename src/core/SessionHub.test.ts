@@ -1585,7 +1585,7 @@ describe('SessionHub', () => {
     hub!.handle({ type: 'improvePrompt', sessionId: 't1', id: 'i1', draft: 'make it work', attachments: [] })
     expect(await waitFor(() => find('promptImproved'))).toEqual({ type: 'promptImproved', sessionId: 't1', id: 'i1', text: 'Improved: make it work (bare)' })
     hub!.handle({ type: 'improvePrompt', sessionId: 't1', id: 'i2', draft: '  ', attachments: [] })
-    expect(await waitFor(() => find('promptImproved', (m) => m.id === 'i2'))).toMatchObject({ error: 'There is nothing in the field to rewrite.' })
+    expect(await waitFor(() => find('promptImproved', (m) => m.id === 'i2'))).toMatchObject({ error: 'CODESIDE|improveEmpty' })
 
     hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
     await waitFor(() => find('conversation'))

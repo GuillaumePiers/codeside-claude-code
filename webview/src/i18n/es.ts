@@ -2064,6 +2064,10 @@ export const es: Dict = {
     cliSilent: 'El CLI de claude no respondió.',
     scenariosUnwritable: 'Aquí no se pueden escribir escenarios.',
     scenarioDraftFailed: 'No se pudo escribir el escenario.',
+    improveEmpty: 'No hay nada en el campo que reescribir.',
+    improveNeedsUpdate: 'Hace falta una versión más reciente de Claude Code: actualízalo y vuelve a intentarlo.',
+    improveNoAnswer: 'La reescritura no ha llegado.',
+    modelSwitchFailed: 'No se pudo cambiar el modelo.',
   },
   stats: {
     title: 'ESTADÍSTICAS',

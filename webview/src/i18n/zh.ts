@@ -2058,6 +2058,10 @@ export const zh: Dict = {
     cliSilent: 'claude CLI 没有响应。',
     scenariosUnwritable: '这里无法编写场景。',
     scenarioDraftFailed: '无法编写场景。',
+    improveEmpty: '输入框中没有可改写的内容。',
+    improveNeedsUpdate: '需要更新版本的 Claude Code，请更新后重试。',
+    improveNoAnswer: '改写结果没有返回。',
+    modelSwitchFailed: '无法切换模型。',
   },
   stats: {
     title: '统计',

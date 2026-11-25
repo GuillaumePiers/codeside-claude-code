@@ -2243,7 +2243,7 @@ export class SessionHub {
         // Refused (or no answer): back to the model that works, so a restart does not bring the failed one up.
         tab.model = previous
         this.saveTabs()
-        this.options.post({ type: 'model', sessionId, model: previous, applied: false, error: 'The model could not be switched.' })
+        this.options.post({ type: 'model', sessionId, model: previous, applied: false, error: shellWord('modelSwitchFailed') })
       }
     })
   }

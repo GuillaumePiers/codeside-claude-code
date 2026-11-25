@@ -2068,6 +2068,10 @@ export const ja: Dict = {
     cliSilent: 'claude CLI が応答しませんでした。',
     scenariosUnwritable: 'ここではシナリオを書けません。',
     scenarioDraftFailed: 'シナリオを書けませんでした。',
+    improveEmpty: '入力欄に書き直す内容がありません。',
+    improveNeedsUpdate: 'より新しい Claude Code が必要です。更新してからもう一度お試しください。',
+    improveNoAnswer: '書き直した結果が返ってきませんでした。',
+    modelSwitchFailed: 'モデルを切り替えられませんでした。',
   },
   stats: {
     title: '統計',

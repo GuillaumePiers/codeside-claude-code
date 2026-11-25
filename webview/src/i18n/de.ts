@@ -2068,6 +2068,10 @@ export const de: Dict = {
     cliSilent: 'Das claude-CLI hat nicht geantwortet.',
     scenariosUnwritable: 'Szenarien können hier nicht geschrieben werden.',
     scenarioDraftFailed: 'Das Szenario konnte nicht geschrieben werden.',
+    improveEmpty: 'Im Feld steht nichts, das umgeschrieben werden könnte.',
+    improveNeedsUpdate: 'Dafür braucht es ein neueres Claude Code - aktualisieren Sie es und versuchen Sie es erneut.',
+    improveNoAnswer: 'Die Umformulierung ist nicht zurückgekommen.',
+    modelSwitchFailed: 'Das Modell konnte nicht gewechselt werden.',
   },
   stats: {
     title: 'STATISTIK',

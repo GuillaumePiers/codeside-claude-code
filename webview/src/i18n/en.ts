@@ -2650,6 +2650,10 @@ export const en = {
     cliSilent: 'The claude CLI did not answer.',
     scenariosUnwritable: 'Scenarios cannot be written here.',
     scenarioDraftFailed: 'The scenario could not be written.',
+    improveEmpty: 'There is nothing in the field to rewrite.',
+    improveNeedsUpdate: 'This needs a newer Claude Code - update it and try again.',
+    improveNoAnswer: 'The rewrite did not come back.',
+    modelSwitchFailed: 'The model could not be switched.',
   },
   /**
    * The statistics tab and its achievements (see components/stats). Dates and weekdays come from the

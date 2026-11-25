@@ -1,4 +1,5 @@
 import { runCli, supportsFlag } from './CliHelp'
+import { shellWord } from '../../webview/src/shellWords'
 
 /**
  * The button that rewrites what stands in the input field into a clearer prompt. Ported from
@@ -55,8 +56,8 @@ export const improvePrompt = async (
   cwd: string,
   options: { draft: string; attachments: string[]; rejected: string[]; instructions: string; settingSources?: string; env?: Record<string, string> },
 ): Promise<{ text?: string; error?: string }> => {
-  if (!options.draft.trim()) return { error: 'There is nothing in the field to rewrite.' }
-  if (!(await supportsFlag(executable, '--tools'))) return { error: 'This needs a newer Claude Code - update it and try again.' }
+  if (!options.draft.trim()) return { error: shellWord('improveEmpty') }
+  if (!(await supportsFlag(executable, '--tools'))) return { error: shellWord('improveNeedsUpdate') }
   const args = ['-p', '--tools', '']
   const add = async (flag: string, ...values: string[]): Promise<void> => {
     if (await supportsFlag(executable, flag)) args.push(flag, ...values)
@@ -71,5 +72,5 @@ export const improvePrompt = async (
   if (options.settingSources) await add('--setting-sources', options.settingSources)
   const run = await runCli(executable, args, cwd, improveBody(options.instructions, options.draft, options.attachments, options.rejected), TIMEOUT_MS, options.env)
   const text = run.stdout.trim()
-  return run.ok && text ? { text } : { error: run.stderr.trim() || 'The rewrite did not come back.' }
+  return run.ok && text ? { text } : { error: run.stderr.trim() || shellWord('improveNoAnswer') }
 }

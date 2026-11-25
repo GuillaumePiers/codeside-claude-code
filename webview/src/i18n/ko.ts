@@ -2051,6 +2051,10 @@ export const ko: Dict = {
     cliSilent: 'claude CLI가 응답하지 않았습니다.',
     scenariosUnwritable: '여기서는 시나리오를 작성할 수 없습니다.',
     scenarioDraftFailed: '시나리오를 작성하지 못했습니다.',
+    improveEmpty: '입력란에 다시 쓸 내용이 없습니다.',
+    improveNeedsUpdate: '더 새로운 Claude Code가 필요합니다. 업데이트한 뒤 다시 시도하세요.',
+    improveNoAnswer: '다시 쓴 결과가 돌아오지 않았습니다.',
+    modelSwitchFailed: '모델을 바꾸지 못했습니다.',
   },
   stats: {
     title: '통계',
