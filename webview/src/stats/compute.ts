@@ -1,6 +1,6 @@
 import type { StatisticsData, StatisticsDay } from '../protocol'
 import { addDays, dayNumber, daysBetween, weekday } from './dates'
-import { WEEKDAYS, clock, longDate, shortDate, shortMonth } from './format'
+import { clock, shortDate, shortMonth } from './format'
 
 /**
  * The arithmetic behind the statistics tab: out of the day records the IDE keeps and the tokens it reads
@@ -28,10 +28,6 @@ export interface Range {
   to: string
   /** How many calendar days that is. */
   days: number
-  /** "today", "last 30 days", "since Aug 26, 2026". */
-  label: string
-  /** "TODAY", "30D", "7D", "ALL" - the tag on the first tile. */
-  tag: string
 }
 
 const RANGE_DAYS: Record<RangeKey, number> = { '1d': 1, '7d': 7, '30d': 30, all: 0 }
@@ -60,9 +56,6 @@ export const rangeOf = (data: StatisticsData, key: RangeKey): Range => {
       from: addDays(to, -(days - 1)),
       to,
       days,
-      // A single day is today itself, and reads as such rather than as "last 1 days".
-      label: days === 1 ? 'today' : `last ${days} days`,
-      tag: days === 1 ? 'TODAY' : `${days}D`,
     }
   }
 
@@ -73,8 +66,6 @@ export const rangeOf = (data: StatisticsData, key: RangeKey): Range => {
     from,
     to,
     days: dayNumber(to) - dayNumber(from) + 1,
-    label: `since ${longDate(from)}`,
-    tag: 'ALL',
   }
 }
 
@@ -383,7 +374,7 @@ export const barSpan = (range: Range, plotWidth: number): BarSpan => {
   return SPANS.find((span) => barCount(range, span) <= fits) ?? 'month'
 }
 
-export const tokenBars = (data: StatisticsData, range: Range, plotWidth: number): TokenBars => {
+export const tokenBars = (data: StatisticsData, range: Range, plotWidth: number, locale = 'en'): TokenBars => {
   const span = barSpan(range, plotWidth)
   const hourNow = new Date(data.now).getHours()
   const dates = daysBetween(range.from, range.to)
@@ -434,7 +425,7 @@ export const tokenBars = (data: StatisticsData, range: Range, plotWidth: number)
     if (bar.tokens > 0 && (peak === null || bar.tokens > bars[peak]!.tokens)) peak = index
   })
 
-  return { span, bars, peak, ticks: barTicks(bars, span, range, plotWidth) }
+  return { span, bars, peak, ticks: barTicks(bars, span, range, plotWidth, locale) }
 }
 
 /**
@@ -442,7 +433,7 @@ export const tokenBars = (data: StatisticsData, range: Range, plotWidth: number)
  * bar's first day; the month. As many as fit at [BAR_LABEL_PX] apiece - every second or
  * third one when they do not - and each stands centred under what it names.
  */
-const barTicks = (bars: TokenBar[], span: BarSpan, range: Range, plotWidth: number): BarTick[] => {
+const barTicks = (bars: TokenBar[], span: BarSpan, range: Range, plotWidth: number, locale: string): BarTick[] => {
   if (typeof span === 'number' && range.days === 1) {
     return bars.flatMap((bar, index) => (bar.hour % 6 === 0 ? [{ start: index, count: 1, label: clock(bar.hour) }] : []))
   }
@@ -451,11 +442,11 @@ const barTicks = (bars: TokenBar[], span: BarSpan, range: Range, plotWidth: numb
   if (typeof span === 'number') {
     const perDay = 24 / span
     for (let start = 0; start < bars.length; start += perDay) {
-      groups.push({ start, count: perDay, label: shortDate(bars[start]!.from) })
+      groups.push({ start, count: perDay, label: shortDate(bars[start]!.from, locale) })
     }
   } else {
     bars.forEach((bar, index) => {
-      groups.push({ start: index, count: 1, label: span === 'month' ? shortMonth(bar.from) : shortDate(bar.from) })
+      groups.push({ start: index, count: 1, label: span === 'month' ? shortMonth(bar.from, locale) : shortDate(bar.from, locale) })
     })
   }
 
@@ -477,8 +468,8 @@ export interface HeatCell {
 export interface HeatMap {
   /** Weeks, newest first; each week Monday to Sunday. */
   weeks: HeatCell[][]
-  /** "Most of your work lands Tue–Thu, between 10:00 and 13:00." - by the tokens it took. */
-  sentence: string
+  /** Where the work lands - "Tue–Thu, between 10:00 and 13:00" - by the tokens it took; null before any. */
+  pattern: WorkPattern | null
 }
 
 /**
@@ -518,14 +509,23 @@ export const heatMap = (data: StatisticsData, weeks: number = HEAT_WEEKS): HeatM
   const grid: HeatCell[][] = []
   for (let index = 0; index < cells.length; index += 7) grid.push(cells.slice(index, index + 7))
 
-  return { weeks: grid.reverse(), sentence: workSentence(data.tokens ?? {}) }
+  return { weeks: grid.reverse(), pattern: workPattern(data.tokens ?? {}) }
 }
 
 /**
  * The days of the week and the hours of the day the work lands in - the run of three weekdays and the
  * run of three hours that hold the most tokens.
  */
-export const workSentence = (tokens: Record<string, number[]>): string => {
+export interface WorkPattern {
+  /** Weekdays, 0 for Monday: the first and the last of the run, the same one when it is a single day. */
+  fromDay: number
+  toDay: number
+  /** Hours of the day: the run starts at `fromHour` and ends at `toHour` (which may be 24 or past it). */
+  fromHour: number
+  toHour: number
+}
+
+export const workPattern = (tokens: Record<string, number[]>): WorkPattern | null => {
   const byWeekday = Array.from({ length: 7 }, () => 0)
   const byHour = Array.from({ length: 24 }, () => 0)
   let total = 0
@@ -539,18 +539,17 @@ export const workSentence = (tokens: Record<string, number[]>): string => {
     })
   }
 
-  if (total === 0) return 'Nothing here yet - the calendar fills in as you work.'
+  if (total === 0) return null
 
   const dayRun = bestRun(byWeekday, 3, false)
   const hourRun = bestRun(byHour, 3, true)
 
-  const dayWords =
-    dayRun.length === 1
-      ? `${WEEKDAYS[dayRun.start]}`
-      : `${WEEKDAYS[dayRun.start]}–${WEEKDAYS[(dayRun.start + dayRun.length - 1) % 7]}`
-  const hourWords = `between ${clock(hourRun.start)} and ${clock(hourRun.start + hourRun.length)}`
-
-  return `Most of your work lands ${dayWords}, ${hourWords}.`
+  return {
+    fromDay: dayRun.start,
+    toDay: (dayRun.start + dayRun.length - 1) % 7,
+    fromHour: hourRun.start,
+    toHour: hourRun.start + hourRun.length,
+  }
 }
 
 /**
@@ -631,6 +630,7 @@ export const toolRows = (data: StatisticsData, range: Range, limit = TOOL_ROWS):
 
 export interface ProjectRow {
   key: string
+  /** Empty for a project the ledger never named. */
   name: string
   tokens: number
   share: number
@@ -646,7 +646,7 @@ export const projectRows = (data: StatisticsData, range: Range, limit = PROJECT_
       for (const [day, value] of Object.entries(project.tokens ?? {})) {
         if (within(day, range.from, range.to)) tokens += value
       }
-      return { key: project.key, name: project.name || 'unnamed', tokens, share: 0, current: project.key === data.project.key }
+      return { key: project.key, name: project.name, tokens, share: 0, current: project.key === data.project.key }
     })
     .filter((row) => row.tokens > 0)
     .sort((a, b) => b.tokens - a.tokens || a.name.localeCompare(b.name))

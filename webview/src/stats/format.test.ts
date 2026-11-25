@@ -9,6 +9,7 @@ import {
   monthYear,
   shortDate,
   shortMonth,
+  weekdayName,
   tokenAmount,
   tokenDelta,
   tokenScale,
@@ -66,6 +67,11 @@ describe('figures', () => {
     // January says its year: on a row of months it is where one year turns into the next.
     expect(shortMonth('2027-01-03')).toBe('Jan 2027')
     expect(monthYear('2026-10-14')).toBe('Oct 2026')
+    expect(shortDate('2026-08-14', 'fr')).toBe('14 août')
+    expect(longDate('2026-08-14', 'de')).toBe('14. Aug. 2026')
+    expect(weekdayName(0)).toBe('Mon')
+    expect(weekdayName(6)).toBe('Sun')
+    expect(weekdayName(4, 'ja')).toBe('金')
     expect(clock(10)).toBe('10:00')
     expect(clock(24)).toBe('00:00')
   })

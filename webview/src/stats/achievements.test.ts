@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest'
 import type { AchievementState } from '../protocol'
 import { closest, dress, dressAll, filterGroups, progressOf, recentlyEarned, summarize } from './achievements'
 import { ACHIEVEMENTS, ACHIEVEMENT_COUNT, ACHIEVEMENT_GROUPS, achievementValue } from './catalogue'
+import { en } from '../i18n/en'
+
+const words = en.stats
 
 const state = (
   id: string,
@@ -28,42 +31,42 @@ describe('the catalogue', () => {
 
   it('writes a figure against its target in the unit it is measured in', () => {
     const steady = ACHIEVEMENTS.find((spec) => spec.id === 'steady-hand')!
-    expect(achievementValue(steady, 23, 30)).toBe('23/30')
-    expect(achievementValue(steady, 60, undefined)).toBe('60 days')
+    expect(achievementValue(steady, 23, 30, words)).toBe('23/30')
+    expect(achievementValue(steady, 60, undefined, words)).toBe('60 days')
 
     const lines = ACHIEVEMENTS.find((spec) => spec.id === 'lines-written')!
-    expect(achievementValue(lines, 18_430, 100_000)).toBe('18.4k/100k')
-    expect(achievementValue(lines, 100_000, undefined)).toBe('done')
+    expect(achievementValue(lines, 18_430, 100_000, words)).toBe('18.4k/100k')
+    expect(achievementValue(lines, 100_000, undefined, words)).toBe('done')
 
     const forked = ACHIEVEMENTS.find((spec) => spec.id === 'forked')!
-    expect(achievementValue(forked, 1, undefined)).toBe('done')
-    expect(achievementValue(forked, 0, 1)).toBe('0/1')
+    expect(achievementValue(forked, 1, undefined, words)).toBe('done')
+    expect(achievementValue(forked, 0, 1, words)).toBe('0/1')
   })
 })
 
 describe('dressing', () => {
   it('reads the tier off the state and puts the figure into words', () => {
-    const dressed = dress(state('big-diff', 4, 918, 900))!
+    const dressed = dress(state('big-diff', 4, 918, 900), words)!
     expect(dressed.tierMark).toBe('IV')
     expect(dressed.earned).toBe(true)
     expect(dressed.value).toBe('918/900')
   })
 
   it('draws a milestone with no tier mark at all, and "done" for its figure', () => {
-    const reached = dress(state('remote', 5, 1))!
+    const reached = dress(state('remote', 5, 1), words)!
     expect(reached.tierMark).toBe('')
     expect(reached.value).toBe('done')
-    expect(dress(state('remote', 0, 0, 1))!.tierMark).toBe('locked')
+    expect(dress(state('remote', 0, 0, 1), words)!.tierMark).toBe('locked')
   })
 
   it('gives a ladder of two lines two steps, and stops the tier at the last of them', () => {
     // Two ways to say thanks, so two lines - and a card that draws two pips rather than five.
-    const both = dress(state('thanks', 2, 2, undefined, {}, 2))!
+    const both = dress(state('thanks', 2, 2, undefined, {}, 2), words)!
     expect(both.steps).toBe(2)
     expect(both.tierMark).toBe('II')
     expect(both.value).toBe('done')
 
-    const half = dress(state('thanks', 1, 1, 2, {}, 2))!
+    const half = dress(state('thanks', 1, 1, 2, {}, 2), words)!
     expect(half.steps).toBe(2)
     expect(half.tierMark).toBe('I')
     expect(half.value).toBe('1/2')
@@ -81,16 +84,16 @@ describe('dressing', () => {
   })
 
   it('takes the step count from the catalogue when an older IDE does not send one', () => {
-    expect(dress(state('thanks', 1, 1, 2))!.steps).toBe(3)
-    expect(dress(state('reader', 2, 300, 1000))!.steps).toBe(5)
+    expect(dress(state('thanks', 1, 1, 2), words)!.steps).toBe(3)
+    expect(dress(state('reader', 2, 300, 1000), words)!.steps).toBe(5)
   })
 
   it('drops an id it does not know - a newer IDE may have more', () => {
-    expect(dress(state('time-travel', 5, 1))).toBeNull()
+    expect(dress(state('time-travel', 5, 1), words)).toBeNull()
   })
 
   it('lists every achievement of the catalogue, locked when the IDE said nothing', () => {
-    const groups = dressAll([state('reader', 2, 300, 1000)])
+    const groups = dressAll([state('reader', 2, 300, 1000)], words)
     const all = groups.flatMap((group) => group.items)
     expect(all).toHaveLength(42)
     expect(all.find((item) => item.id === 'reader')!.tier).toBe(2)
@@ -100,7 +103,7 @@ describe('dressing', () => {
 
 describe('the summary', () => {
   it('counts the earned, the tiers and the spread', () => {
-    const groups = dressAll([state('reader', 2, 300, 1000), state('forked', 5, 1), state('shell', 0, 3, 25)])
+    const groups = dressAll([state('reader', 2, 300, 1000), state('forked', 5, 1), state('shell', 0, 3, 25)], words)
     const summary = summarize(groups)
     expect(summary.earned).toBe(2)
     // Finished, not merely started: forked is a milestone and its one line is crossed; reader stands on
@@ -119,7 +122,7 @@ describe('the summary', () => {
 
 describe('the filters', () => {
   it('keeps the earned, or the ones begun and not done, and drops empty groups', () => {
-    const groups = dressAll([state('reader', 2, 300, 1000), state('forked', 5, 1), state('shell', 0, 3, 25)])
+    const groups = dressAll([state('reader', 2, 300, 1000), state('forked', 5, 1), state('shell', 0, 3, 25)], words)
     const earned = filterGroups(groups, 'earned').flatMap((group) => group.items)
     expect(earned.map((item) => item.id)).toEqual(['reader', 'forked'])
 
@@ -137,8 +140,8 @@ describe('earned lately', () => {
       state('reader', 3, 1200, 2500, { '1': 50, '2': 200, '3': 500 }),
       state('shell', 1, 30, 100, { '1': 20 }),
       state('writer', 1, 6, 25, { '1': 10 }),
-    ])
-    const recent = recentlyEarned(groups)
+    ], words)
+    const recent = recentlyEarned(groups, words)
 
     expect(recent.map((entry) => `${entry.item.id}:${entry.tier}`)).toEqual(['reader:3', 'big-diff:2', 'remote:5', 'shell:1'])
     expect(recent[0]!.note).toBe('1 200 files read')
@@ -152,14 +155,14 @@ describe('the closest one', () => {
       state('steady-hand', 3, 23, 30),
       state('lines-written', 0, 18_430, 100_000),
       state('sprint', 2, 18, 20),
-    ])
-    const nearest = closest(groups)!
+    ], words)
+    const nearest = closest(groups, words)!
     expect(nearest.item.id).toBe('sprint')
     expect(nearest.remaining).toBe('2 to go')
     expect(nearest.standing).toBe('18 of 20')
   })
 
   it('has nothing to say before anything has moved', () => {
-    expect(closest(dressAll([state('steady-hand', 0, 0, 3)]))).toBeNull()
+    expect(closest(dressAll([state('steady-hand', 0, 0, 3)], words), words)).toBeNull()
   })
 })

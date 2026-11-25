@@ -6,7 +6,10 @@ import {
   ROMAN,
   TIER_COUNT,
   achievementValue,
+  groupWordsOf,
+  wordsOf,
   type AchievementSpec,
+  type StatsWords,
 } from './catalogue'
 
 /**
@@ -103,7 +106,7 @@ export const progressOf = (value: number, target: number | undefined, line: numb
   return Math.max(0, Math.min(1, climb <= 1 ? value / target : (value - from) / climb))
 }
 
-export const dress = (state: AchievementState): DressedAchievement | null => {
+export const dress = (state: AchievementState, words: StatsWords): DressedAchievement | null => {
   const spec = ACHIEVEMENT_BY_ID[state.id]
   if (!spec) return null
 
@@ -120,16 +123,16 @@ export const dress = (state: AchievementState): DressedAchievement | null => {
   return {
     spec,
     id: spec.id,
-    name: spec.name,
-    hint: spec.hint,
+    name: wordsOf(words, spec.id).name,
+    hint: wordsOf(words, spec.id).hint,
     tier,
     steps,
     // A ladder of a single line wears no tier mark: "I of I" says nothing the full bar does not, and the
     // figure below it says "done" once it is crossed.
-    tierMark: !earned ? 'locked' : steps === 1 ? '' : (ROMAN[tier] ?? ''),
+    tierMark: !earned ? words.locked : steps === 1 ? '' : (ROMAN[tier] ?? ''),
     earned,
     progress: progressOf(state.value, target, line),
-    value: achievementValue(spec, state.value, target),
+    value: achievementValue(spec, state.value, target, words),
     rawValue: state.value,
     target,
     line,
@@ -138,30 +141,29 @@ export const dress = (state: AchievementState): DressedAchievement | null => {
 }
 
 /** Every achievement in its group, in the catalogue's order - unknown ids from a newer IDE are dropped. */
-export const dressAll = (states: AchievementState[]): DressedGroup[] => {
+export const dressAll = (states: AchievementState[], words: StatsWords): DressedGroup[] => {
   const byId = new Map<string, DressedAchievement>()
   for (const state of states) {
-    const dressed = dress(state)
+    const dressed = dress(state, words)
     if (dressed) byId.set(dressed.id, dressed)
   }
 
   return ACHIEVEMENT_GROUPS.map((group) => ({
     id: group.id,
-    name: group.name,
-    note: group.note,
-    items: group.items.map((spec) => byId.get(spec.id) ?? locked(spec)),
+    ...groupWordsOf(words, group.id),
+    items: group.items.map((spec) => byId.get(spec.id) ?? locked(spec, words)),
   }))
 }
 
 /** An achievement the IDE said nothing about - drawn locked, with nothing behind it. */
-const locked = (spec: AchievementSpec): DressedAchievement => ({
+const locked = (spec: AchievementSpec, words: StatsWords): DressedAchievement => ({
   spec,
   id: spec.id,
-  name: spec.name,
-  hint: spec.hint,
+  name: wordsOf(words, spec.id).name,
+  hint: wordsOf(words, spec.id).hint,
   tier: 0,
   steps: spec.milestone ? 1 : (spec.steps ?? TIER_COUNT),
-  tierMark: 'locked',
+  tierMark: words.locked,
   earned: false,
   progress: 0,
   value: '',
@@ -251,7 +253,7 @@ export interface EarnedTier {
  * The last tiers earned, newest first - one per achievement, its latest. An achievement that climbed
  * two tiers in a week is one thing that happened, not two cards in a row of four.
  */
-export const recentlyEarned = (groups: DressedGroup[], limit = 4): EarnedTier[] => {
+export const recentlyEarned = (groups: DressedGroup[], words: StatsWords, limit = 4): EarnedTier[] => {
   const out: EarnedTier[] = []
 
   for (const item of groups.flatMap((group) => group.items)) {
@@ -261,7 +263,7 @@ export const recentlyEarned = (groups: DressedGroup[], limit = 4): EarnedTier[] 
       if (!Number.isFinite(tier) || tier < 1 || tier > TIER_COUNT) continue
       if (latest === null || at > latest.at || (at === latest.at && tier > latest.tier)) latest = { tier, at }
     }
-    if (latest) out.push({ item, tier: latest.tier, at: latest.at, note: item.spec.note(item.line ?? item.rawValue) })
+    if (latest) out.push({ item, tier: latest.tier, at: latest.at, note: wordsOf(words, item.id).note(item.line ?? item.rawValue) })
   }
 
   return out.sort((a, b) => b.at - a.at || b.tier - a.tier).slice(0, limit)
@@ -280,7 +282,7 @@ export interface ClosestAchievement {
  * than by how little is left: ten lines short of a hundred thousand is not close, while two days short
  * of thirty is.
  */
-export const closest = (groups: DressedGroup[]): ClosestAchievement | null => {
+export const closest = (groups: DressedGroup[], words: StatsWords): ClosestAchievement | null => {
   let best: DressedAchievement | null = null
 
   for (const item of groups.flatMap((group) => group.items)) {
@@ -294,13 +296,15 @@ export const closest = (groups: DressedGroup[]): ClosestAchievement | null => {
   const left = Math.max(0, best.target - best.rawValue)
   return {
     item: best,
-    remaining: `${Math.round(left)} to go`,
-    standing: `${Math.round(best.rawValue)} of ${Math.round(best.target)} ${unitWord(best)}`.trim(),
+    remaining: words.toGo(Math.round(left)),
+    standing: standingOf(best, words),
   }
 }
 
-const unitWord = (item: DressedAchievement): string => {
-  if (item.spec.unit === 'days') return 'days'
-  if (item.spec.unit === 'lines') return 'lines'
-  return ''
+const standingOf = (item: DressedAchievement, words: StatsWords): string => {
+  const value = Math.round(item.rawValue)
+  const target = Math.round(item.target ?? 0)
+  if (item.spec.unit === 'days') return words.standingDays(value, target)
+  if (item.spec.unit === 'lines') return words.standingLines(value, target)
+  return words.standingCount(value, target)
 }

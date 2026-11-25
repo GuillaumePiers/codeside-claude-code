@@ -18,7 +18,7 @@ import {
   tokenSummary,
   tokenTile,
   toolRows,
-  workSentence,
+  workPattern,
 } from './compute'
 
 const TODAY = '2026-08-26'
@@ -66,21 +66,19 @@ const data = (
 describe('the ranges', () => {
   it('counts a week and a month back from today, today included', () => {
     const empty = data([])
-    expect(rangeOf(empty, '7d')).toMatchObject({ from: '2026-08-20', to: TODAY, days: 7, tag: '7D' })
-    expect(rangeOf(empty, '30d')).toMatchObject({ from: '2026-07-28', to: TODAY, days: 30, tag: '30D' })
+    expect(rangeOf(empty, '7d')).toMatchObject({ from: '2026-08-20', to: TODAY, days: 7 })
+    expect(rangeOf(empty, '30d')).toMatchObject({ from: '2026-07-28', to: TODAY, days: 30 })
   })
 
-  it('is today alone for a single day, and says so rather than "last 1 days"', () => {
+  it('is today alone for a single day', () => {
     const range = rangeOf(data([]), '1d')
-    expect(range).toMatchObject({ from: TODAY, to: TODAY, days: 1, tag: 'TODAY' })
-    expect(range.label).toBe('today')
+    expect(range).toMatchObject({ from: TODAY, to: TODAY, days: 1 })
   })
 
   it('starts all time at the first recorded day - a day of the book or a day of tokens', () => {
     // The transcripts reach back past the day the plugin was installed.
     const set = data([busy('2026-08-01', 30)], { '2026-05-10': spent({ 9: 5 }) })
-    expect(rangeOf(set, 'all')).toMatchObject({ from: '2026-05-10', to: TODAY, days: 109, tag: 'ALL' })
-    expect(rangeOf(set, 'all').label).toBe('since May 10, 2026')
+    expect(rangeOf(set, 'all')).toMatchObject({ from: '2026-05-10', to: TODAY, days: 109 })
   })
 
   it('all time on an empty book is today alone', () => {
@@ -310,11 +308,11 @@ describe('when you work', () => {
       '2026-08-20': work, // Thursday
       '2026-08-22': spent({ 22: 5 }), // Saturday, barely
     }
-    expect(workSentence(tokens)).toBe('Most of your work lands Tue–Thu, between 10:00 and 13:00.')
+    expect(workPattern(tokens)).toEqual({ fromDay: 1, toDay: 3, fromHour: 10, toHour: 13 })
   })
 
-  it('has a sentence for an empty calendar too', () => {
-    expect(workSentence({})).toMatch(/Nothing here yet/)
+  it('has no pattern for an empty calendar', () => {
+    expect(workPattern({})).toBeNull()
   })
 })
 

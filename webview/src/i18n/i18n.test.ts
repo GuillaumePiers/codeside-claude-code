@@ -159,6 +159,14 @@ const SHARED_WITH_ENGLISH: Record<string, Locale[]> = {
   'scenarios.run.tokens': ['es', 'pt-BR'],
   // "Verdict" is the word itself in French.
   'mobile.scenarios.step.verdict': ['fr'],
+  // The statistics tab: "d" is the short day in Spanish and Portuguese, "Forks" and "CODE" are the words in
+  // German and French, and so are "Sessions" and "Sprint" in French.
+  'stats.dayUnit': ['es', 'pt-BR'],
+  'stats.facts.forks': ['de', 'fr'],
+  'stats.groups.code.name': ['de', 'fr'],
+  'stats.facts.sessions': ['fr'],
+  'stats.items.two-hundred.name': ['fr'],
+  'stats.items.sprint.name': ['fr'],
 }
 
 /**

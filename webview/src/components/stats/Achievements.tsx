@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { send } from '../../bridge'
+import { useT } from '../../i18n'
 import { CARD_WIDTH, drawPoster, posterName, SKIP, type PosterOptions } from '../../stats/poster'
 import {
   TIER_CHANNEL,
@@ -12,7 +13,7 @@ import {
   type DressedAchievement,
   type DressedGroup,
 } from '../../stats/achievements'
-import { ROMAN } from '../../stats/catalogue'
+import { ROMAN, type StatsWords } from '../../stats/catalogue'
 import { AchievementChip, tierStyle } from './AchievementChip'
 import s from './stats.module.css'
 
@@ -36,11 +37,7 @@ interface AchievementsProps {
   poster?: Omit<PosterOptions, 'width' | 'heading'>
 }
 
-const FILTERS: { id: AchievementFilter; label: string }[] = [
-  { id: 'all', label: 'See All' },
-  { id: 'earned', label: 'Earned' },
-  { id: 'progress', label: 'In progress' },
-]
+const FILTERS: AchievementFilter[] = ['all', 'earned', 'progress']
 
 /** The segmented switch of the screen's head, owned by the head rather than by the list. */
 export const AchievementFilterSwitch = ({
@@ -49,35 +46,39 @@ export const AchievementFilterSwitch = ({
 }: {
   filter: AchievementFilter
   onFilter: (filter: AchievementFilter) => void
-}) => (
-  <div className={s.segments}>
-    {FILTERS.map((option) => (
-      <button
-        key={option.id}
-        type="button"
-        className={`${s.segment} ${filter === option.id ? s.segmentOn : ''}`}
-        onClick={() => onFilter(option.id)}
-      >
-        {option.label}
-      </button>
-    ))}
-  </div>
-)
+}) => {
+  const t = useT()
+  return (
+    <div className={s.segments}>
+      {FILTERS.map((option) => (
+        <button
+          key={option}
+          type="button"
+          className={`${s.segment} ${filter === option ? s.segmentOn : ''}`}
+          onClick={() => onFilter(option)}
+        >
+          {t.stats.filters[option]}
+        </button>
+      ))}
+    </div>
+  )
+}
 
 export const useAchievementFilter = () => useState<AchievementFilter>('all')
 
 /** "9 of 42 done · 61 of 192 steps" - the head's hint. */
-export const achievementsHint = (groups: DressedGroup[]): string => {
+export const achievementsHint = (groups: DressedGroup[], words: StatsWords): string => {
   const summary = summarize(groups)
-  return `${summary.completed} of ${summary.total} done · ${summary.tiers} of ${summary.tiersTotal} steps`
+  return words.achievementsHint(summary.completed, summary.total, summary.tiers, summary.tiersTotal)
 }
 
 /** The spread bar's paints by tier, I to V: the higher the tier, the stronger its colour. */
 const SPREAD_ALPHA = ['22%', '55%', '65%', '70%', '85%']
 
 export const Achievements = ({ groups, filter, poster }: AchievementsProps) => {
+  const t = useT()
   const summary = summarize(groups)
-  const nearest = closest(groups)
+  const nearest = closest(groups, t.stats)
   const shown = filterGroups(groups, filter)
   // Left to right the way one counts: I first, V last, and the locked ones after them in the legend.
   const spread = [1, 2, 3, 4, 5].map((tier) => ({
@@ -95,12 +96,12 @@ export const Achievements = ({ groups, filter, poster }: AchievementsProps) => {
             {summary.completed}
             <span className={s.figureDim}>/{summary.total}</span>
           </span>
-          <span className={s.summaryCaption}>done</span>
+          <span className={s.summaryCaption}>{t.stats.done}</span>
         </span>
 
         <span className={s.summarySpread}>
           <span className={s.spreadRow}>
-            <span>tier spread</span>
+            <span>{t.stats.tierSpread}</span>
             <span className={s.spreadBar}>
               {spread.map((entry) => (
                 <span
@@ -119,13 +120,15 @@ export const Achievements = ({ groups, filter, poster }: AchievementsProps) => {
                 {ROMAN[entry.tier]} · {entry.count}
               </span>
             ))}
-            <span>locked · {summary.spread[0] ?? 0}</span>
+            <span>
+              {t.stats.locked} · {summary.spread[0] ?? 0}
+            </span>
           </span>
         </span>
 
         {nearest ? (
           <span className={s.summaryClosest}>
-            <span className={s.summaryClosestLabel}>CLOSEST ONE</span>
+            <span className={s.summaryClosestLabel}>{t.stats.closestOne}</span>
             <span className={s.summaryClosestName}>{nearest.item.name}</span>
             <span className={s.summaryClosestNote}>
               {nearest.standing} · {nearest.remaining}
@@ -136,7 +139,7 @@ export const Achievements = ({ groups, filter, poster }: AchievementsProps) => {
 
       {shown.length === 0 ? (
         <div className={s.empty}>
-          {filter === 'earned' ? 'Nothing earned yet - the first ones come with the first hour.' : 'Everything is earned. All of it.'}
+          {filter === 'earned' ? t.stats.noneEarned : t.stats.allEarned}
         </div>
       ) : null}
 
@@ -165,6 +168,7 @@ export const Achievements = ({ groups, filter, poster }: AchievementsProps) => {
  * off, and a picture of one would be a boast about nothing.
  */
 const CardShare = ({ item, card, poster }: { item: DressedAchievement; card: RefObject<HTMLDivElement | null>; poster: Omit<PosterOptions, 'width' | 'heading'> }) => {
+  const t = useT()
   const [state, setState] = useState<'idle' | 'drawing' | 'done'>('idle')
 
   useEffect(() => {
@@ -178,7 +182,7 @@ const CardShare = ({ item, card, poster }: { item: DressedAchievement; card: Ref
     if (!node || state === 'drawing') return
     setState('drawing')
     try {
-      const picture = await drawPoster(node, { ...poster, width: CARD_WIDTH, heading: 'Look what I got.' })
+      const picture = await drawPoster(node, { ...poster, width: CARD_WIDTH, heading: t.stats.posterHeading })
       send({ type: 'saveImage', name: posterName(`achievement-${item.id}`, poster.date), data: picture })
       setState('done')
     } catch (error) {
@@ -193,8 +197,8 @@ const CardShare = ({ item, card, poster }: { item: DressedAchievement; card: Ref
       className={`${s.cardShare} ${state === 'done' ? s.cardShareDone : ''}`}
       onClick={share}
       disabled={state === 'drawing'}
-      aria-label={`Save "${item.name}" for share`}
-      data-tooltip={state === 'done' ? 'Saved to your downloads' : 'Save for share'}
+      aria-label={t.stats.saveOne(item.name)}
+      data-tooltip={state === 'done' ? t.stats.saved : t.stats.saveForShare}
       {...{ [SKIP]: '' }}
     >
       {state === 'done' ? (

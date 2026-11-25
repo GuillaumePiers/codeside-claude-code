@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { send } from '../../bridge'
 import { useHoverTarget } from '../../hooks/useHoverTarget'
+import { useLocale, useT, type Dict } from '../../i18n'
 import { useWheelScroll } from '../../hooks/useWheelScroll'
 import type { StatisticsData } from '../../protocol'
 import { closest, dressAll, recentlyEarned, summarize, type DressedGroup } from '../../stats/achievements'
@@ -16,6 +17,7 @@ import {
   tokenSummary,
   tokenTile,
   toolRows,
+  type Range,
   type RangeKey,
   type TokenSummary,
   type TokenTile,
@@ -26,7 +28,7 @@ import { drawPoster, posterName, SKIP } from '../../stats/poster'
 import { AchievementChip, tierStyle } from './AchievementChip'
 import { AchievementFilterSwitch, Achievements, achievementsHint, useAchievementFilter } from './Achievements'
 import { Heatmap } from './Heatmap'
-import { COUNTING_TOKENS, TokenCard } from './TokenCard'
+import { TokenCard } from './TokenCard'
 import s from './stats.module.css'
 
 /**
@@ -66,6 +68,7 @@ const ShareButton = ({
   view: StatisticsView
   version: string
 }) => {
+  const t = useT()
   const [state, setState] = useState<'idle' | 'drawing' | 'done'>('idle')
 
   useEffect(() => {
@@ -79,7 +82,7 @@ const ShareButton = ({
     if (!node || state === 'drawing') return
     setState('drawing')
     try {
-      const picture = await drawPoster(node, { ide: data.ide, version, date: data.today })
+      const picture = await drawPoster(node, { byline: t.stats.posterFor(data.ide || 'JetBrains IDEs'), version, date: data.today })
       send({ type: 'saveImage', name: posterName(view === 'achievements' ? 'achievements' : 'statistics', data.today), data: picture })
       setState('done')
     } catch (error) {
@@ -94,8 +97,8 @@ const ShareButton = ({
       className={s.share}
       onClick={share}
       disabled={state === 'drawing'}
-      aria-label="Save this screen as a picture"
-      data-tooltip={state === 'done' ? 'Saved to your downloads' : 'Save this screen as a picture'}
+      aria-label={t.stats.saveScreen}
+      data-tooltip={state === 'done' ? t.stats.saved : t.stats.saveScreen}
       {...{ [SKIP]: '' }}
     >
       {state === 'done' ? (
@@ -115,14 +118,24 @@ const ShareButton = ({
   )
 }
 
-const RANGES: { key: RangeKey; label: string }[] = [
-  { key: '1d', label: 'Today' },
-  { key: '7d', label: '7 days' },
-  { key: '30d', label: '30 days' },
-  { key: 'all', label: 'All time' },
+const RANGES: { key: RangeKey; label: (t: Dict) => string }[] = [
+  { key: '1d', label: (t) => t.stats.ranges.today },
+  { key: '7d', label: (t) => t.stats.ranges.week },
+  { key: '30d', label: (t) => t.stats.ranges.month },
+  { key: 'all', label: (t) => t.stats.ranges.all },
 ]
 
+/** "today", "last 30 days", "since Aug 26, 2026" - the range in the line under the title. */
+const rangeLabel = (t: Dict, locale: string, range: Range): string =>
+  range.key === 'all' ? t.stats.rangeSince(longDate(range.from, locale)) : range.days === 1 ? t.stats.rangeToday : t.stats.rangeLast(range.days)
+
+/** "TODAY", "30D", "ALL" - the same range on the first tile. */
+const rangeTag = (t: Dict, range: Range): string =>
+  range.key === 'all' ? t.stats.tagAll : range.days === 1 ? t.stats.tagToday : t.stats.tagDays(range.days)
+
 export const StatisticsTab = ({ data, view, onView, version }: StatisticsTabProps) => {
+  const t = useT()
+  const locale = useLocale()
   const root = useRef<HTMLDivElement>(null)
   const body = useRef<HTMLDivElement>(null)
   // Today first: the figure most often looked for is the one for the day being worked.
@@ -134,7 +147,7 @@ export const StatisticsTab = ({ data, view, onView, version }: StatisticsTabProp
   useHoverTarget(root)
   useWheelScroll(body)
 
-  const groups = useMemo(() => (data ? dressAll(data.achievements) : null), [data])
+  const groups = useMemo(() => (data ? dressAll(data.achievements, t.stats) : null), [data, t])
 
   return (
     <div className={s.root} ref={root}>
@@ -143,7 +156,7 @@ export const StatisticsTab = ({ data, view, onView, version }: StatisticsTabProp
           <button
             type="button"
             className={s.headBack}
-            aria-label="Back to statistics"
+            aria-label={t.stats.back}
             onClick={() => onView('overview')}
             {...{ [SKIP]: '' }}
           >
@@ -159,8 +172,8 @@ export const StatisticsTab = ({ data, view, onView, version }: StatisticsTabProp
             </svg>
           </button>
           <div className={s.headTitles}>
-            <span className={s.title}>ACHIEVEMENTS</span>
-            <span className={s.hint}>{achievementsHint(groups)}</span>
+            <span className={s.title}>{t.stats.achievementsTitle}</span>
+            <span className={s.hint}>{achievementsHint(groups, t.stats)}</span>
           </div>
           <div className={s.headSpace} />
           {data ? <ShareButton screen={root} data={data} view={view} version={version} /> : null}
@@ -169,8 +182,8 @@ export const StatisticsTab = ({ data, view, onView, version }: StatisticsTabProp
       ) : (
         <div className={s.head}>
           <div className={s.headTitles}>
-            <span className={s.title}>STATISTICS</span>
-            <span className={s.hint}>{data ? overviewHint(data, range) : 'counting up…'}</span>
+            <span className={s.title}>{t.stats.title}</span>
+            <span className={s.hint}>{data ? overviewHint(t, locale, data, range) : t.stats.countingUp}</span>
           </div>
           <div className={s.headSpace} />
           {data ? <ShareButton screen={root} data={data} view={view} version={version} /> : null}
@@ -182,7 +195,7 @@ export const StatisticsTab = ({ data, view, onView, version }: StatisticsTabProp
                 className={`${s.segment} ${range === option.key ? s.segmentOn : ''}`}
                 onClick={() => setRange(option.key)}
               >
-                {option.label}
+                {option.label(t)}
               </button>
             ))}
           </div>
@@ -191,12 +204,12 @@ export const StatisticsTab = ({ data, view, onView, version }: StatisticsTabProp
 
       <div className={s.body} ref={body}>
         {!data || !groups ? (
-          <div className={s.empty}>Counting up… the figures arrive from the IDE in a moment.</div>
+          <div className={s.empty}>{t.stats.countingBody}</div>
         ) : view === 'achievements' ? (
           <Achievements
             groups={groups}
             filter={filter}
-            poster={{ ide: data.ide, version, date: data.today }}
+            poster={{ byline: t.stats.posterFor(data.ide || 'JetBrains IDEs'), version, date: data.today }}
           />
         ) : (
           <Overview data={data} range={range} groups={groups} onAchievements={() => onView('achievements')} />
@@ -207,11 +220,11 @@ export const StatisticsTab = ({ data, view, onView, version }: StatisticsTabProp
 }
 
 /** "all 12 projects together · last 7 days" - the projects that spent tokens in the range. */
-const overviewHint = (data: StatisticsData, key: RangeKey): string => {
+const overviewHint = (t: Dict, locale: string, data: StatisticsData, key: RangeKey): string => {
   const range = rangeOf(data, key)
   const projects = projectsSpending(data, range)
-  const scope = projects === 1 ? 'one project' : projects === 0 ? 'every project together' : `all ${projects} projects together`
-  return `${scope} · ${range.label}`
+  const scope = projects === 1 ? t.stats.scopeOne : projects === 0 ? t.stats.scopeNone : t.stats.scopeAll(projects)
+  return `${scope} · ${rangeLabel(t, locale, range)}`
 }
 
 // --- The overview -----------------------------------------------------------------------------
@@ -224,6 +237,8 @@ interface OverviewProps {
 }
 
 const Overview = ({ data, range: key, groups, onAchievements }: OverviewProps) => {
+  const t = useT()
+  const locale = useLocale()
   const range = useMemo(() => rangeOf(data, key), [data, key])
   const tokens = useMemo(() => tokenTile(data, range), [data, range])
   const spent = useMemo(() => tokenSummary(data, range), [data, range])
@@ -234,67 +249,66 @@ const Overview = ({ data, range: key, groups, onAchievements }: OverviewProps) =
   const files = useMemo(() => filesTile(data, range), [data, range])
   const facts = useMemo(() => factsTile(data, range), [data, range])
   const summary = useMemo(() => summarize(groups), [groups])
-  const nearest = useMemo(() => closest(groups), [groups])
-  const recent = useMemo(() => recentlyEarned(groups), [groups])
+  const nearest = useMemo(() => closest(groups, t.stats), [groups, t])
+  const recent = useMemo(() => recentlyEarned(groups, t.stats), [groups, t])
 
   const activeDots = days.dots.filter((dot) => dot.active).length
   // A single day is read differently: "a day" says nothing about one day, and "1/1" says nothing about
   // the days at work. The delta keeps the same short "vs prev" as every other range - the previous
   // stretch of one day is yesterday, and a longer word is cut off by the tile anyway (see .figureNote).
   const oneDay = key === '1d'
-  const scope = oneDay ? 'today' : 'in this range'
   const reading = data.tokensReading === true
 
   return (
     <>
       <div className={s.tiles}>
         <div className={s.tile}>
-          <span className={`${s.label} ${s.labelAccent}`}>TOKENS · {range.tag}</span>
+          <span className={`${s.label} ${s.labelAccent}`}>{t.stats.tokensLabel(rangeTag(t, range))}</span>
           <span className={s.figureRow}>
             <span className={s.figure}>{tokenAmount(tokens.tokens)}</span>
-            {tokens.delta === null ? null : <span className={s.figureNote}>{tokenDelta(tokens.delta)} vs prev</span>}
+            {tokens.delta === null ? null : <span className={s.figureNote}>{t.stats.versusPrevious(tokenDelta(tokens.delta))}</span>}
           </span>
-          <span className={s.foot}>{tokenFoot(tokens, spent, oneDay, reading)}</span>
+          <span className={s.foot}>{tokenFoot(t, tokens, spent, oneDay, reading)}</span>
         </div>
 
         <div className={s.tile}>
-          <span className={`${s.label} ${s.labelOk}`}>{oneDay ? 'DAYS IN A ROW' : 'DAYS AT WORK'}</span>
+          <span className={`${s.label} ${s.labelOk}`}>{oneDay ? t.stats.daysInARow : t.stats.daysAtWork}</span>
           <span className={s.figureRow}>
             <span className={s.figure}>
               {oneDay ? days.streak : days.active}
-              <span className={s.figureDim}>{oneDay ? 'd' : `/${days.total}`}</span>
+              <span className={s.figureDim}>{oneDay ? t.stats.dayUnit : `/${days.total}`}</span>
             </span>
             <span className={s.figureNote}>
-              {oneDay ? `best ${days.best}` : `streak ${days.streak}d · best ${days.best}`}
+              {oneDay ? t.stats.best(days.best) : t.stats.streakBest(days.streak, days.best)}
             </span>
           </span>
-          <div className={s.dots} data-tooltip={`${activeDots} of the last ${days.dots.length} days`}>
+          <div className={s.dots} data-tooltip={t.stats.dotsTip(activeDots, days.dots.length)}>
             {days.dots.map((dot, index) => (
               <span
                 key={dot.date}
                 className={`${s.dot} ${dot.active ? s.dotOn : ''}`}
                 style={dot.active ? ({ '--dot-alpha': `${46 + index * 4}%` } as React.CSSProperties) : undefined}
-                data-tooltip={`${shortDate(dot.date)} · ${dot.active ? 'worked' : 'quiet'}`}
+                data-tooltip={dot.active ? t.stats.dotWorked(shortDate(dot.date, locale)) : t.stats.dotQuiet(shortDate(dot.date, locale))}
               />
             ))}
           </div>
         </div>
 
         <div className={s.tile}>
-          <span className={`${s.label} ${s.labelBranch}`}>WHAT CAME OUT OF IT</span>
+          <span className={`${s.label} ${s.labelBranch}`}>{t.stats.outputLabel}</span>
           <span className={s.figureRow}>
             <span className={s.figure}>{groupThousands(output.turns)}</span>
             <span className={s.figureNote}>
-              {output.turns === 1 ? 'reply' : 'replies'} · {output.sessions} {output.sessions === 1 ? 'session' : 'sessions'}
+              {t.stats.outputNote(output.turns, output.sessions)}
             </span>
           </span>
           <span className={s.foot}>
-            {groupThousands(output.filesTouched)} files touched · {output.forks} {output.forks === 1 ? 'fork' : 'forks'} along the way
+            {t.stats.outputFoot(groupThousands(output.filesTouched), output.forks)}
           </span>
         </div>
 
         <div className={s.tile}>
-          <span className={`${s.label} ${s.labelAgent}`}>ACHIEVEMENTS</span>
+          <span className={`${s.label} ${s.labelAgent}`}>{t.stats.achievementsTitle}</span>
           <span className={s.figureRow}>
             {/* The same figure the achievements screen leads with: how many are finished. */}
             <span className={s.figure}>
@@ -303,17 +317,17 @@ const Overview = ({ data, range: key, groups, onAchievements }: OverviewProps) =
             </span>
             <span className={s.figureNote}>
               <button type="button" className={s.link} onClick={onAchievements}>
-                See All
+                {t.stats.seeAll}
               </button>
             </span>
           </span>
           <span className={s.foot}>
             {nearest ? (
               <>
-                Next: <span className={s.footStrong}>{nearest.item.name}</span> - {nearest.remaining}
+                {t.stats.next} <span className={s.footStrong}>{nearest.item.name}</span> - {nearest.remaining}
               </>
             ) : (
-              'Every line crossed - nothing left to reach for.'
+              t.stats.everyLineCrossed
             )}
           </span>
         </div>
@@ -323,16 +337,16 @@ const Overview = ({ data, range: key, groups, onAchievements }: OverviewProps) =
 
       <div className={s.card}>
         <div className={s.labelRow}>
-          <span className={s.label}>WHEN YOU WORK</span>
-          <span className={`${s.labelNote} ${s.labelNoteFills}`}>tokens a day · as far back as the panel is wide</span>
+          <span className={s.label}>{t.stats.whenYouWork}</span>
+          <span className={`${s.labelNote} ${s.labelNoteFills}`}>{t.stats.heatNote}</span>
           <span className={s.heatLegend}>
-            <span>quiet</span>
+            <span>{t.stats.heatQuiet}</span>
             <span className={s.heatSwatch} style={{ background: 'rgb(var(--acc-ch-mist) / 10%)' }} />
             <span className={s.heatSwatch} style={{ background: 'rgb(var(--acc-ch-moon) / 22%)' }} />
             <span className={s.heatSwatch} style={{ background: 'rgb(var(--acc-ch-moon) / 42%)' }} />
             <span className={s.heatSwatch} style={{ background: 'rgb(var(--acc-ch-moon) / 68%)' }} />
             <span className={s.heatSwatch} style={{ background: 'var(--acc-c-moon-3)' }} />
-            <span>busy</span>
+            <span>{t.stats.heatBusy}</span>
           </span>
         </div>
         <Heatmap data={data} />
@@ -340,8 +354,8 @@ const Overview = ({ data, range: key, groups, onAchievements }: OverviewProps) =
 
       <div className={s.tiles}>
         <div className={s.tile} style={{ gap: 9 }}>
-          <span className={s.label}>WHAT THE AGENT DID</span>
-          {tools.length === 0 ? <span className={s.foot}>No tool calls {scope}.</span> : null}
+          <span className={s.label}>{t.stats.agentDid}</span>
+          {tools.length === 0 ? <span className={s.foot}>{oneDay ? t.stats.noToolsToday : t.stats.noToolsRange}</span> : null}
           {tools.map((tool) => (
             <span key={tool.name} className={s.row}>
               <span className={s.rowName} data-tooltip={tool.name}>
@@ -356,18 +370,18 @@ const Overview = ({ data, range: key, groups, onAchievements }: OverviewProps) =
         </div>
 
         <div className={s.tile} style={{ gap: 9 }}>
-          <span className={s.label}>WHERE THE TOKENS WENT</span>
+          <span className={s.label}>{t.stats.tokensWent}</span>
           {projects.length === 0 ? (
-            <span className={s.foot}>{reading ? COUNTING_TOKENS : `No tokens ${scope} yet.`}</span>
+            <span className={s.foot}>{reading ? t.stats.countingTokens : oneDay ? t.stats.noTokensToday : t.stats.noTokensRange}</span>
           ) : null}
           {projects.map((project, index) => (
             <span key={project.key} className={s.stack}>
               <span className={s.stackTop}>
                 <span
                   className={`${s.stackName} ${project.current ? s.stackNameCurrent : index >= 3 ? s.stackNameDim : ''}`}
-                  data-tooltip={project.name}
+                  data-tooltip={project.name || t.stats.unnamed}
                 >
-                  {project.name}
+                  {project.name || t.stats.unnamed}
                 </span>
                 <span className={s.stackValue}>{tokenAmount(project.tokens)}</span>
               </span>
@@ -383,7 +397,7 @@ const Overview = ({ data, range: key, groups, onAchievements }: OverviewProps) =
         </div>
 
         <div className={s.tile} style={{ gap: 10 }}>
-          <span className={s.label}>FILES</span>
+          <span className={s.label}>{t.stats.filesLabel}</span>
           <span className={s.pair}>
             <span className={s.pairAdded}>+{groupThousands(files.added)}</span>
             <span className={s.pairRemoved}>−{groupThousands(files.removed)}</span>
@@ -393,18 +407,17 @@ const Overview = ({ data, range: key, groups, onAchievements }: OverviewProps) =
             <span style={{ width: `${100 - addedShare(files.added, files.removed)}%`, background: 'rgb(var(--acc-ch-rose-4) / 45%)' }} />
           </span>
           <span className={s.foot}>
-            {groupThousands(files.touched)} files touched · {files.refused} {files.refused === 1 ? 'edit' : 'edits'} you turned down · biggest edit{' '}
-            {groupThousands(files.biggest)} lines
+            {t.stats.filesFoot(groupThousands(files.touched), files.refused, groupThousands(files.biggest))}
           </span>
         </div>
 
         <div className={s.tile} style={{ gap: 10 }}>
-          <span className={s.label}>SESSIONS · MODELS · FORKS</span>
+          <span className={s.label}>{t.stats.factsLabel}</span>
           <div className={s.facts}>
-            <Fact label="Sessions" value={groupThousands(facts.sessions)} />
-            <Fact label="Replies" value={groupThousands(facts.turns)} />
-            <Fact label="Forks" value={groupThousands(facts.forks)} />
-            <Fact label="Deepest chain" value={String(facts.deepestChain)} />
+            <Fact label={t.stats.facts.sessions} value={groupThousands(facts.sessions)} />
+            <Fact label={t.stats.facts.replies} value={groupThousands(facts.turns)} />
+            <Fact label={t.stats.facts.forks} value={groupThousands(facts.forks)} />
+            <Fact label={t.stats.facts.deepest} value={String(facts.deepestChain)} />
           </div>
           <span className={s.barSplit}>
             {facts.models.map((model, index) => (
@@ -419,25 +432,27 @@ const Overview = ({ data, range: key, groups, onAchievements }: OverviewProps) =
           </span>
           <span className={s.sentence}>
             {facts.models.length === 0
-              ? `no replies ${scope}`
+              ? oneDay
+                ? t.stats.noRepliesToday
+                : t.stats.noRepliesRange
               : `${facts.models
                   .slice(0, 3)
                   .map((model) => `${model.name} ${Math.round(model.share * 100)}%`)
-                  .join(' · ')} · ${money(facts.cost)} on API prices`}
+                  .join(' · ')} · ${t.stats.apiPrice(money(facts.cost))}`}
           </span>
         </div>
       </div>
 
       <div className={s.card} style={{ padding: '11px 14px 12px' }}>
         <div className={s.labelRow}>
-          <span className={s.label}>EARNED LATELY</span>
+          <span className={s.label}>{t.stats.earnedLately}</span>
           <span className={s.labelSpace} />
           <button type="button" className={`${s.link} ${s.labelNote}`} onClick={onAchievements}>
-            See All
+            {t.stats.seeAll}
           </button>
         </div>
         {recent.length === 0 ? (
-          <span className={s.foot}>Nothing yet - the first tiers come with the first hour and the first edit. Counting since {longDate(data.today >= dayOfSince(data) ? dayOfSince(data) : data.today)}.</span>
+          <span className={s.foot}>{t.stats.nothingEarnedLately(longDate(data.today >= dayOfSince(data) ? dayOfSince(data) : data.today, locale))}</span>
         ) : (
           <div className={s.recent}>
             {recent.map((earned) => (
@@ -468,20 +483,21 @@ const Overview = ({ data, range: key, groups, onAchievements }: OverviewProps) =
  * The projects are named as a count: the list of where the tokens went, further down, says how they were
  * shared out.
  */
-const tokenFoot = (tile: TokenTile, summary: TokenSummary, oneDay: boolean, reading: boolean): string => {
+const tokenFoot = (t: Dict, tile: TokenTile, summary: TokenSummary, oneDay: boolean, reading: boolean): string => {
+  const words = t.stats.tokenFoot
   if (tile.tokens === 0) {
-    if (reading) return 'counting the tokens…'
-    return oneDay ? 'no tokens spent today yet' : 'no tokens spent in this range'
+    if (reading) return words.counting
+    return oneDay ? words.noneToday : words.noneRange
   }
 
   const when = oneDay
     ? tile.busiestHour === null
-      ? 'the hours of it are not marked'
-      : `busiest hour ${clock(tile.busiestHour)}`
+      ? words.hoursUnmarked
+      : words.busiestHour(clock(tile.busiestHour))
     : summary.average
-      ? `${tokenAmount(summary.average.tokens)} a day`
-      : `${tokenAmount(tile.tokens)} in all`
-  const where = tile.projects <= 1 ? 'in one project' : `across ${tile.projects} projects`
+      ? words.perDay(tokenAmount(summary.average.tokens))
+      : words.inAll(tokenAmount(tile.tokens))
+  const where = tile.projects <= 1 ? words.oneProject : words.acrossProjects(tile.projects)
 
   return `${when} · ${where}`
 }

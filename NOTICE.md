@@ -43,6 +43,10 @@ whose copyright and license notices are kept unchanged. The interface in
   `Plugins.tsx`, `Search.tsx`, `scenarios/NewScenarioForm.tsx`, `webview/src/feed/improve.ts`,
   `webview/src/i18n/*.ts`: the errors and outcomes the extension sends as codes (`CODESIDE|<code>|<argument>`)
   are worded in the panel's language.
+- `webview/src/stats/catalogue.ts`, `achievements.ts`, `compute.ts`, `format.ts`, `poster.ts` and their tests,
+  `webview/src/components/stats/*.tsx`, `webview/src/App.tsx`, `webview/src/i18n/*.ts`: the statistics tab and
+  its achievements, in English only in the original, are translated (words in `stats` of the dictionaries,
+  dates and weekdays by the browser in the panel's language).
 
 The VSCode extension in `src/` is new code replacing the original Kotlin
 JetBrains shell.
