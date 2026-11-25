@@ -757,7 +757,7 @@ describe('SessionHub', () => {
     expect((reply.event as { message: { content: { text: string }[] } }).message.content[0].text).toBe('permission: deny (The user declined.)')
   })
 
-  it('writes no rule for "always" on a request the CLI says may not be remembered', async () => {
+  it('remembers only what the CLI offered, and offers no "always" when it offered nothing or forbids it', async () => {
     const replyTo = async (text: string, sessionId: string): Promise<string> => {
       hub!.handle({ type: 'prompt', sessionId, id: `p-${sessionId}`, text })
       await waitFor(() => find('permission', (m) => m.sessionId === sessionId))
@@ -767,7 +767,11 @@ describe('SessionHub', () => {
     }
     make()
     expect(await replyTo('ask permission', 't1')).toBe('permission: allow remembered')
+    expect(find('permission', (m) => m.sessionId === 't1')).not.toHaveProperty('rememberable')
     expect(await replyTo('ask permission unrememberable', 't2')).toBe('permission: allow')
+    expect(find('permission', (m) => m.sessionId === 't2')).toMatchObject({ rememberable: false })
+    expect(await replyTo('ask permission nothing to remember', 't3')).toBe('permission: allow')
+    expect(find('permission', (m) => m.sessionId === 't3')).toMatchObject({ rememberable: false })
   })
 
   it('tells the status bar what the tabs do, and puts a tab on screen from it', async () => {

@@ -2906,7 +2906,7 @@ export class SessionHub {
       command: command(request.toolName, request.input),
       mode: tab.mode,
       ...(request.reason ? { reason: request.reason } : {}),
-      ...(request.suppressAlwaysAllow ? { rememberable: false } : {}),
+      ...(rememberRules(request).length === 0 ? { rememberable: false } : {}),
       ...(request.agentId ? { agentId: request.agentId } : {}),
     })
   }
@@ -2916,8 +2916,7 @@ export class SessionHub {
     if (!pending) return
     this.permissions.delete(id)
     const { tab, request } = pending
-    const remember = decision === 'always' && !request.suppressAlwaysAllow
-    const response = decision === 'deny' ? deny('') : allow(request.input, remember ? rememberRules(request) : [])
+    const response = decision === 'deny' ? deny('') : allow(request.input, decision === 'always' ? rememberRules(request) : [])
     tab.process?.respond(request.requestId, response)
     this.stats.notePermission(request.toolName, decision)
     this.options.post({ type: 'permissionResolved', sessionId: tab.id, id, decision })

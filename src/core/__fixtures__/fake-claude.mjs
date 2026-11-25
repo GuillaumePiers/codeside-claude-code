@@ -521,6 +521,9 @@ lines.on('line', (line) => {
         tool_use_id: 'tool-1',
         input: { command: 'ls -la' },
         decision_reason: '\u001b[1mneeds\u001b[0m approval',
+        ...(text.includes('nothing to remember')
+          ? {}
+          : { permission_suggestions: [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'ls:*' }], behavior: 'allow', destination: 'localSettings' }] }),
         ...(text.includes('unrememberable') ? { suppress_always_allow_rule: true } : {}),
       },
     })
