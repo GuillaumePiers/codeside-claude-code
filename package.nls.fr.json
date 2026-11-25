@@ -9,5 +9,13 @@
   "command.newTab": "Codeside : nouvel onglet",
   "command.closeTab": "Codeside : fermer l'onglet",
   "command.reopenTab": "Codeside : rouvrir l'onglet fermé",
-  "command.queue": "Codeside : mettre le message en file d'attente"
+  "command.queue": "Codeside : mettre le message en file d'attente",
+  "config.claudePath": "Chemin de l'exécutable claude. Laisser vide pour utiliser celui du PATH.",
+  "config.dockSide": "Emplacement du panneau Codeside, pour qu'il dessine son bord du côté de l'éditeur. VSCode ne dit pas à une vue où elle a été déplacée.",
+  "config.dockSide.auto": "Le côté de la barre latérale principale (workbench.sideBar.location).",
+  "config.dockSide.left": "Le panneau est à gauche de l'éditeur.",
+  "config.dockSide.right": "Le panneau est à droite de l'éditeur (la barre latérale secondaire, par exemple).",
+  "config.dockSide.bottom": "Le panneau est sous l'éditeur (le panneau du bas).",
+  "config.statusBar": "Afficher dans la barre d'état ce que font les onglets Codeside : quelqu'un attendu, une limite d'usage, un travail en cours.",
+  "config.idleSleepMinutes": "Minutes après lesquelles un onglet laissé au repos libère son process Claude Code ; le message suivant le relance sur la même conversation. 0 garde tous les process."
 }

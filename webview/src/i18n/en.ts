@@ -1000,6 +1000,8 @@ export const en = {
     /** The other row of that screen: the one carrying the number field. */
     foldLabel: 'Fold long pastes',
     foldSub: (min: number, max: number): string => `From how many lines - ${min} to ${max}`,
+    /** The pencil on a folded paste's chip: it puts the text back into the field. */
+    expand: 'Insert as plain text',
   },
 
   sendKey: {
@@ -1316,6 +1318,8 @@ export const en = {
     crashed: 'Session stopped unexpectedly',
     statistics: 'Statistics',
     closeStatistics: 'Close statistics',
+    /** The cross on a conversation's tab, for screen readers - the tab's title. */
+    closeTab: (title: string): string => `Close ${title}`,
     /** The hub's tab, and one for every run being watched - the run carries its scenario's name. */
     scenarios: 'Scenarios',
     closeScenarios: 'Close scenarios',

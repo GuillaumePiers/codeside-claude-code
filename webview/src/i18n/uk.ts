@@ -851,6 +851,7 @@ export const uk: Dict = {
     from: (lines) => `Від ${lines} рядків`,
     foldLabel: 'Згортати довгі вставки',
     foldSub: (min, max) => `Від якої кількості рядків - від ${min} до ${max}`,
+    expand: 'Вставити як звичайний текст',
   },
 
   sendKey: {
@@ -1143,6 +1144,7 @@ export const uk: Dict = {
     crashed: 'Сесія несподівано обірвалася',
     statistics: 'Статистика',
     closeStatistics: 'Закрити статистику',
+    closeTab: (title) => `Закрити ${title}`,
     scenarios: 'Сценарії',
     closeScenarios: 'Закрити сценарії',
     closeRun: 'Закрити цей запуск',

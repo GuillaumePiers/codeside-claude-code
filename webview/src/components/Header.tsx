@@ -1194,7 +1194,7 @@ export const Header = ({
         <button
           type="button"
           className={s.tabClose}
-          aria-label={`Close ${session.title}`}
+          aria-label={t.header.closeTab(session.title)}
           /* The key and nothing else, as on Send: the cross says "close" by itself. Only on the open tab -
              the key closes that one, and named on another tab's cross it would promise to close that. */
           data-tooltip={session.id === activeSession && closeTabKey ? closeTabKey : undefined}

@@ -732,6 +732,7 @@ export const zh: Dict = {
     from: (lines) => `${lines} 行起`,
     foldLabel: '长粘贴折叠',
     foldSub: (min, max) => `从多少行起 - ${min} 到 ${max}`,
+    expand: '以纯文本插入',
   },
 
   sendKey: {
@@ -1022,6 +1023,7 @@ export const zh: Dict = {
     crashed: '会话意外中断',
     statistics: '统计',
     closeStatistics: '关闭统计',
+    closeTab: (title) => `关闭 ${title}`,
     scenarios: '场景',
     closeScenarios: '关闭场景',
     closeRun: '关闭这次运行',

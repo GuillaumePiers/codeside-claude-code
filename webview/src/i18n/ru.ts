@@ -849,6 +849,7 @@ export const ru: Dict = {
     from: (lines) => `От ${lines} строк`,
     foldLabel: 'Сворачивать длинные вставки',
     foldSub: (min, max) => `С какого числа строк - от ${min} до ${max}`,
+    expand: 'Вставить как обычный текст',
   },
 
   sendKey: {
@@ -1141,6 +1142,7 @@ export const ru: Dict = {
     crashed: 'Сессия неожиданно оборвалась',
     statistics: 'Статистика',
     closeStatistics: 'Закрыть статистику',
+    closeTab: (title) => `Закрыть ${title}`,
     scenarios: 'Сценарии',
     closeScenarios: 'Закрыть сценарии',
     closeRun: 'Закрыть этот запуск',

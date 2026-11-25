@@ -736,6 +736,7 @@ export const es: Dict = {
     from: (lines) => `Desde ${lines} líneas`,
     foldLabel: 'Plegar los pegados largos',
     foldSub: (min, max) => `A partir de cuántas líneas: ${min} a ${max}`,
+    expand: 'Insertar como texto sin formato',
   },
 
   sendKey: {
@@ -1028,6 +1029,7 @@ export const es: Dict = {
     crashed: 'La sesión se cortó de forma inesperada',
     statistics: 'Estadísticas',
     closeStatistics: 'Cerrar las estadísticas',
+    closeTab: (title) => `Cerrar ${title}`,
     scenarios: 'Escenarios',
     closeScenarios: 'Cerrar los escenarios',
     closeRun: 'Cerrar esta ejecución',

@@ -732,6 +732,7 @@ export const ko: Dict = {
     from: (lines) => `${lines}줄부터`,
     foldLabel: '긴 붙여넣기 접기',
     foldSub: (min, max) => `몇 줄부터 접을지 - ${min}~${max}`,
+    expand: '일반 텍스트로 삽입',
   },
 
   sendKey: {
@@ -1022,6 +1023,7 @@ export const ko: Dict = {
     crashed: '세션이 갑자기 끊겼어요',
     statistics: '통계',
     closeStatistics: '통계 닫기',
+    closeTab: (title) => `${title} 닫기`,
     scenarios: '시나리오',
     closeScenarios: '시나리오 닫기',
     closeRun: '이 실행 닫기',

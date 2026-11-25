@@ -739,6 +739,7 @@ export const de: Dict = {
     from: (lines) => `Ab ${lines} Zeilen`,
     foldLabel: 'Lange Einfügungen zusammenfalten',
     foldSub: (min, max) => `Ab wie vielen Zeilen - ${min} bis ${max}`,
+    expand: 'Als reinen Text einfügen',
   },
 
   sendKey: {
@@ -1031,6 +1032,7 @@ export const de: Dict = {
     crashed: 'Die Sitzung ist unerwartet abgebrochen',
     statistics: 'Statistik',
     closeStatistics: 'Statistik schließen',
+    closeTab: (title) => `${title} schließen`,
     scenarios: 'Szenarien',
     closeScenarios: 'Szenarien schließen',
     closeRun: 'Diesen Lauf schließen',

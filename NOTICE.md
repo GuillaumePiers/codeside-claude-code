@@ -37,6 +37,8 @@ whose copyright and license notices are kept unchanged. The interface in
   tab on screen (the problems VSCode reports, from "Fix with Codeside").
 - `webview/src/feed/usage.ts` and its test: the usage rings tolerate 10 points ahead of the even pace before
   changing colour, so a little use at the start of a window stays green.
+- `webview/src/components/composerDom.ts`, `Composer.tsx`, `Header.tsx`, `webview/src/i18n/*.ts`: the hint
+  on a folded paste's pencil and the label of a tab's close button, left in English, are translated.
 
 The VSCode extension in `src/` is new code replacing the original Kotlin
 JetBrains shell.

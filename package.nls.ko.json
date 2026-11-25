@@ -9,5 +9,13 @@
   "command.newTab": "Codeside: 새 탭",
   "command.closeTab": "Codeside: 탭 닫기",
   "command.reopenTab": "Codeside: 닫은 탭 다시 열기",
-  "command.queue": "Codeside: 메시지를 대기열에 넣기"
+  "command.queue": "Codeside: 메시지를 대기열에 넣기",
+  "config.claudePath": "claude 실행 파일 경로. 비워 두면 PATH에 있는 것을 사용합니다.",
+  "config.dockSide": "Codeside 패널의 위치로, 편집기 쪽에 테두리를 그리는 데 씁니다. VSCode는 뷰에 어디로 옮겨졌는지 알려 주지 않습니다.",
+  "config.dockSide.auto": "기본 사이드 바가 있는 쪽 (workbench.sideBar.location).",
+  "config.dockSide.left": "패널이 편집기 왼쪽에 있습니다.",
+  "config.dockSide.right": "패널이 편집기 오른쪽에 있습니다 (예: 보조 사이드 바).",
+  "config.dockSide.bottom": "패널이 편집기 아래에 있습니다 (하단 패널).",
+  "config.statusBar": "Codeside 탭이 하는 일을 상태 표시줄에 표시합니다: 응답 대기, 사용 한도, 진행 중인 작업.",
+  "config.idleSleepMinutes": "쉬고 있는 탭이 Claude Code 프로세스를 놓아 주기까지의 분. 다음 메시지가 같은 대화에서 다시 시작합니다. 0이면 모든 프로세스를 유지합니다."
 }

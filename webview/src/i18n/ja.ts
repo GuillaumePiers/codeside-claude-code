@@ -734,6 +734,7 @@ export const ja: Dict = {
     from: (lines) => `${lines} 行から`,
     foldLabel: '長い貼り付けをまとめる',
     foldSub: (min, max) => `何行からまとめるか - ${min}〜${max}`,
+    expand: 'プレーンテキストとして挿入',
   },
 
   sendKey: {
@@ -1024,6 +1025,7 @@ export const ja: Dict = {
     crashed: 'セッションが予期せず終了しました',
     statistics: '統計',
     closeStatistics: '統計を閉じる',
+    closeTab: (title) => `${title} を閉じる`,
     scenarios: 'シナリオ',
     closeScenarios: 'シナリオを閉じる',
     closeRun: 'この実行を閉じる',
