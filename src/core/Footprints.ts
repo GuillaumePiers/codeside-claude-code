@@ -28,6 +28,34 @@ export const isPrompt = (event: Event): boolean =>
   !(event.origin as { kind?: unknown } | undefined)?.kind &&
   hasText((event.message as { content?: unknown } | undefined)?.content)
 
+/**
+ * Which of [turns] a transcript in [dirs] still holds: a fork carries its source's messages under the same
+ * uuids, so their footprints are its own too.
+ */
+export const turnsHeld = (dirs: string[], turns: string[]): Set<string> => {
+  const held = new Set<string>()
+  if (turns.length === 0) return held
+  for (const dir of dirs) {
+    let names: string[]
+    try {
+      names = fs.readdirSync(dir).filter((name) => name.endsWith('.jsonl'))
+    } catch {
+      continue
+    }
+    for (const name of names) {
+      let text: string
+      try {
+        text = fs.readFileSync(path.join(dir, name), 'utf8')
+      } catch {
+        continue
+      }
+      for (const turn of turns) if (!held.has(turn) && text.includes(`"uuid":"${turn}"`)) held.add(turn)
+      if (held.size === turns.length) return held
+    }
+  }
+  return held
+}
+
 export class Footprints {
   constructor(private readonly dir: string) {}
 

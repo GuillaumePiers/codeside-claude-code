@@ -964,7 +964,8 @@ describe('SessionHub', () => {
     const git = (...args: string[]) => execFileSync('git', args, { cwd: project, stdio: 'ignore' })
     git('init', '-q')
     fs.writeFileSync(path.join(project, '.gitignore'), '*\n')
-    make({ editor: editorStub() }).handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'BASH-WRITE out/a.txt hello' })
+    const trash = (files: string[]) => Promise.resolve(files.forEach((file) => fs.rmSync(file, { recursive: true, force: true })))
+    make({ editor: { ...editorStub(), trash } }).handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'BASH-WRITE out/a.txt hello' })
     await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
     const turn = String(find('promptEcho')!.uuid)
     expect(find('agent', (m) => (m.event as Message).type === 'files_settled')).toBeUndefined()
@@ -989,9 +990,17 @@ describe('SessionHub', () => {
     expect(replayed.map((event) => event.type)).toEqual(['user', 'assistant', 'user', 'assistant', 'files_settled'])
     expect(replayed.at(-1)).toMatchObject({ turn: second, files: [{ path: path.join(project, 'out', 'b.txt'), created: true }] })
 
+    const footprints = path.join(home, 'codeside', 'footprints')
+    const kept = () => fs.readdirSync(footprints).flatMap((dir) => fs.readdirSync(path.join(footprints, dir)))
+    // A fork carries its source's messages under the same uuids: deleting the source keeps what the fork holds.
+    writeJsonl(path.join(path.dirname(transcript), 'fork.jsonl'), [{ type: 'user', uuid: second, message: { role: 'user', content: 'second' } }])
     hub!.handle({ type: 'closeSession', sessionId: 't2' })
     hub!.handle({ type: 'deleteConversation', id: 'played' })
-    await waitFor(() => (fs.existsSync(path.join(home, 'codeside', 'footprints')) && fs.readdirSync(path.join(home, 'codeside', 'footprints')).every((dir) => fs.readdirSync(path.join(home, 'codeside', 'footprints', dir)).length === 0) ? true : undefined))
+    await waitFor(() => find('historyDeleted', (m) => m.id === 'played'))
+    expect(kept()).toEqual([`${second}.json`])
+
+    hub!.handle({ type: 'deleteConversation', id: 'fork' })
+    await waitFor(() => (kept().length === 0 ? true : undefined))
   })
 
   it('refuses a control request it does not know rather than leave the CLI waiting', async () => {

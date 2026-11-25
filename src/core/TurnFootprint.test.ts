@@ -4,7 +4,7 @@ import * as path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { tempDir } from './__fixtures__/fakeClaude'
 import { applyToFile } from './ChangeRevert'
-import { footprint, parseDiff, takeSnapshot } from './TurnFootprint'
+import { footprint, parseDiff, takeSnapshot, unquote } from './TurnFootprint'
 
 const repo = (): string => {
   const root = fs.realpathSync(tempDir())
@@ -79,6 +79,22 @@ describe('TurnFootprint', () => {
     expect(byName.has('d.log')).toBe(false)
     expect(byName.get('0-new.txt')).toEqual({ path: path.join(root, '0-new.txt'), added: 0, removed: 0, created: true, uncounted: true })
     expect(byName.get('b.log')).toMatchObject({ deleted: true, uncounted: true })
+  })
+
+  it('reads the names git quotes, and undoes the turn in them', async () => {
+    const root = repo()
+    const odd = ['tab\there.txt', 'say "hi".txt', 'back\\slash é.txt']
+    for (const name of odd) write(root, name, 'one\n')
+    execFileSync('git', ['add', '.'], { cwd: root })
+    execFileSync('git', ['commit', '-q', '-m', 'odd'], { cwd: root })
+    const snapshot = await takeSnapshot(root)
+    for (const name of odd) write(root, name, 'one\ntwo\n')
+
+    const files = await footprint(snapshot!)
+    expect(files.map((file) => path.relative(root, file.path)).sort()).toEqual([...odd].sort())
+    for (const file of files) expect(applyToFile(file.path, file.edits!, false)).toBe('reverted')
+    expect(unquote('"\\303\\251t\\303\\251 \\"x\\" 🙂"')).toBe('été "x" 🙂')
+    expect(unquote('plain.txt')).toBe('plain.txt')
   })
 
   it('works in a repository with no commit yet', async () => {

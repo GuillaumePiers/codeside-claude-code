@@ -6,7 +6,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { ClaudeProcess } from './ClaudeProcess'
-import { claudeHome, conversationFiles, listConversations, readPage, slugFor, transcriptFile } from './History'
+import { claudeHome, conversationFiles, listConversations, projectDirectories, readPage, slugFor, transcriptFile } from './History'
 import { scanCommands } from './Commands'
 import { Plugins } from './Plugins'
 import { FORK_WHOLE, type ForkOrigin, inheritedUuids, resolveFork, seamEvent } from './Fork'
@@ -58,7 +58,7 @@ import { type Problem, problemsText } from './Problems'
 import { terminalBlock } from './TerminalText'
 import { type SleepFacts, dueToSleep, sleepMinutes } from './IdleSleep'
 import { type Snapshot, footprint, takeSnapshot } from './TurnFootprint'
-import { Footprints, isPrompt } from './Footprints'
+import { Footprints, isPrompt, turnsHeld } from './Footprints'
 import { projectKey } from './scenarios/RunStore'
 import { type RunFacts, type StatusSummary, type TabFacts, statusSummary } from './StatusSummary'
 import { ownSize, textSizes } from './Typography'
@@ -2778,7 +2778,8 @@ export class SessionHub {
         const files = conversationFiles(this.options.cwd, id)
         const turns = files[0] ? readPage(files[0], undefined, Number.MAX_SAFE_INTEGER).events.filter(isPrompt).map((event) => str(event.uuid)) : []
         if (files.length > 0) await this.options.editor?.trash(files)
-        this.footprintStore.forget(turns)
+        const held = turnsHeld(projectDirectories(this.options.cwd), turns)
+        this.footprintStore.forget(turns.filter((turn) => !held.has(turn)))
       } catch (error) {
         this.options.log(`could not move conversation ${id} to the trash: ${String(error)}`)
         outcome = 'refused'

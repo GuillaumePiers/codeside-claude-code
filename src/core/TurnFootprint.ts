@@ -102,7 +102,37 @@ const madeSince = (file: string, since: number): 'after' | 'before' | 'unknown' 
 
 const countLines = (text: string): number => (text ? text.split('\n').length - (text.endsWith('\n') ? 1 : 0) : 0)
 
-const unquote = (name: string): string => (name.startsWith('"') && name.endsWith('"') ? name.slice(1, -1) : name)
+const ESCAPES: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 }
+
+/** A path as git writes it: plain, or in double quotes with C escapes (octal for bytes) when it holds odd characters. */
+export const unquote = (name: string): string => {
+  if (!(name.length >= 2 && name.startsWith('"') && name.endsWith('"'))) return name
+  const bytes: number[] = []
+  const inner = Array.from(name.slice(1, -1))
+  for (let i = 0; i < inner.length; i++) {
+    const char = inner[i] ?? ''
+    if (char !== '\\') {
+      bytes.push(...Buffer.from(char))
+      continue
+    }
+    const next = inner[i + 1] ?? ''
+    const octal = /^[0-7]{3}/.exec(inner.slice(i + 1, i + 4).join(''))?.[0]
+    if (octal) {
+      bytes.push(parseInt(octal, 8))
+      i += 3
+    } else {
+      bytes.push(ESCAPES[next] ?? next.charCodeAt(0))
+      i += 1
+    }
+  }
+  return Buffer.from(bytes).toString('utf8')
+}
+
+/** The path a `---`/`+++` line or the end of a `diff --git` line names, without its `a/` or `b/`. */
+const sidePath = (raw: string, prefix: string): string | undefined => {
+  const name = unquote(raw.trim())
+  return name.startsWith(prefix) ? name.slice(prefix.length) : undefined
+}
 
 export interface FileDiff {
   name: string
@@ -122,8 +152,8 @@ export const parseDiff = (text: string): FileDiff[] => {
   for (const line of text.split('\n')) {
     if (line.startsWith('diff --git ')) {
       // The name a binary file has nowhere else; the `+++`/`---` lines say it better for the others.
-      const head = line.match(/ b\/(.+)$/)
-      file = { name: head?.[1] ? unquote(head[1]) : '', created: false, deleted: false, binary: false, hunks: [] }
+      const at = line.endsWith('"') ? line.lastIndexOf(' "b/') : line.lastIndexOf(' b/')
+      file = { name: (at >= 0 ? sidePath(line.slice(at + 1), 'b/') : undefined) ?? '', created: false, deleted: false, binary: false, hunks: [] }
       hunk = undefined
       files.push(file)
       continue
@@ -142,8 +172,8 @@ export const parseDiff = (text: string): FileDiff[] => {
     if (line.startsWith('new file mode')) file.created = true
     else if (line.startsWith('deleted file mode')) file.deleted = true
     else if (line.startsWith('Binary files ')) file.binary = true
-    else if (line.startsWith('+++ b/')) file.name = unquote(line.slice(6))
-    else if (line.startsWith('--- a/') && file.deleted) file.name = unquote(line.slice(6))
+    else if (line.startsWith('+++ ')) file.name = sidePath(line.slice(4), 'b/') ?? file.name
+    else if (line.startsWith('--- ') && file.deleted) file.name = sidePath(line.slice(4), 'a/') ?? file.name
   }
   return files.filter((one) => one.name)
 }
