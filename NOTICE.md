@@ -23,9 +23,12 @@ whose copyright and license notices are kept unchanged. The interface in
   screens not ported yet (remote access, voice input, usage statistics) hidden.
 - `webview/src/components/thanksLinks.ts`, `Thanks.tsx`, `Feedback.tsx` and their tests: the original
   author's GitHub, review and tip pages removed; the feedback screen leads to Codeside's GitLab issues.
-- `webview/src/i18n/*.ts`, `webview/src/stats/poster.ts`: product name and share text; feedback and
-  thanks texts without the author's pages; the menu footer keeps the credit "based on Amazing Claude Code
-  GUI by Maksim Zolotoi".
+- `webview/src/i18n/*.ts`, `webview/src/stats/poster.ts` and its test: product name, share text and the name
+  of the saved pictures; feedback and thanks texts without the author's pages; the menu footer keeps the
+  credit "based on Amazing Claude Code GUI by Maksim Zolotoi".
+- `webview/src/components/VoiceInput.tsx`: the voice input link says `utm_source=codeside`.
+- `webview/src/harness/scenarios/system.ts`, `webview/src/harness/player.ts`, `webview/src/scenarios/runs.test.ts`:
+  sample project names, paths and links no longer carry the original product name.
 - `webview/src/feed/pictureFormats.test.ts`, `webview/src/mobile/projects.test.ts`,
   `webview/src/stats/catalogue.test.ts`: tests that compared the interface with the original Kotlin
   sources removed, since those sources are not part of this project.

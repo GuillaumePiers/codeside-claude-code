@@ -252,7 +252,7 @@ describe('answerLabel', () => {
 
   /** "45" alone could be anything; the segment before it says what it is a number of. */
   it('keeps what a bare number is a number of', () => {
-    expect(answerLabel({ pr: 'https://github.com/crmapache/amazing-claude-code/pull/45' })).toBe('pull/45')
+    expect(answerLabel({ pr: 'https://github.com/example/codeside/pull/45' })).toBe('pull/45')
     expect(answerLabel({ issue: 'https://github.com/org/repo/issues/123/' })).toBe('issues/123')
   })
 

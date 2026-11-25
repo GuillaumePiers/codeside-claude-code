@@ -1809,7 +1809,7 @@ const listenToPanel = () => {
       window.__accReceive?.({
         type: 'pastedFile',
         id: message.id,
-        path: `/Users/demo/Library/Caches/amazing-claude-code/pasted/${name}`,
+        path: `/Users/demo/Library/Caches/codeside/pasted/${name}`,
       } as never)
     }
 

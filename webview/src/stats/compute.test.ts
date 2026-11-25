@@ -49,11 +49,11 @@ const data = (
   today: TODAY,
   ide: 'WebStorm',
   devicesPaired: 0,
-  project: { key: 'p-this', name: 'amazing-claude-code' },
+  project: { key: 'p-this', name: 'codeside' },
   projects: [
     {
       key: 'p-this',
-      name: 'amazing-claude-code',
+      name: 'codeside',
       tokens: Object.fromEntries(Object.entries(tokens).map(([date, hours]) => [date, hours.reduce((a, b) => a + b, 0)])),
     },
     ...others,
@@ -343,7 +343,7 @@ describe('where the tokens went', () => {
     )
     const rows = projectRows(set, rangeOf(set, '30d'))
 
-    expect(rows.map((row) => row.name)).toEqual(['relay', 'amazing-claude-code'])
+    expect(rows.map((row) => row.name)).toEqual(['relay', 'codeside'])
     expect(rows[0]).toMatchObject({ tokens: 120, share: 1, current: false })
     expect(rows[1]).toMatchObject({ tokens: 60, share: 0.5, current: true })
   })

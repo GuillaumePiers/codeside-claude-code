@@ -53,8 +53,8 @@ export interface PosterOptions {
   heading?: string
 }
 
-/** "amazing-claude-code-statistics-2026-08-26.png" - what the file is called once it is saved. */
-export const posterName = (screen: string, date: string): string => `amazing-claude-code-${screen}-${date}.png`
+/** "codeside-statistics-2026-08-26.png" - what the file is called once it is saved. */
+export const posterName = (screen: string, date: string): string => `codeside-${screen}-${date}.png`
 
 /**
  * Every rule the page is painted with, as one stylesheet.
