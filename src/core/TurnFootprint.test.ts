@@ -64,6 +64,23 @@ describe('TurnFootprint', () => {
     expect(await takeSnapshot(fs.realpathSync(tempDir()))).toBeUndefined()
   })
 
+  it('never takes an untracked file cut from the first list for one the turn created', async () => {
+    const root = repo()
+    for (const name of ['b.log', 'c.log', 'd.log']) write(root, name, `${name}\n`)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const snapshot = await takeSnapshot(root, 3_000, 2)
+    expect(snapshot).toMatchObject({ complete: false })
+
+    // b.log goes: the second list slides, and d.log, there all along, comes into it.
+    fs.rmSync(path.join(root, 'b.log'))
+    write(root, '0-new.txt', 'made by the turn\n')
+    const files = await footprint(snapshot!, 5_000, 2)
+    const byName = new Map(files.map((file) => [path.relative(root, file.path), file]))
+    expect(byName.has('d.log')).toBe(false)
+    expect(byName.get('0-new.txt')).toEqual({ path: path.join(root, '0-new.txt'), added: 0, removed: 0, created: true, uncounted: true })
+    expect(byName.get('b.log')).toMatchObject({ deleted: true, uncounted: true })
+  })
+
   it('works in a repository with no commit yet', async () => {
     const root = fs.realpathSync(tempDir())
     execFileSync('git', ['init', '-q'], { cwd: root })

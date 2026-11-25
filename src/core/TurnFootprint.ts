@@ -15,13 +15,17 @@ export interface Snapshot {
   root: string
   commit: string
   untracked: Map<string, { size: number; mtimeMs: number }>
+  /** Whether every untracked file is in [untracked]; past [MAX_UNTRACKED] the list is cut. */
+  complete: boolean
+  /** When it was taken, in ms. */
+  taken: number
 }
 
 export type SettledFile = FilesSettledEvent['files'][number]
 
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 export const MAX_SETTLED_FILES = 500
-const MAX_UNTRACKED = 5000
+export const MAX_UNTRACKED = 5000
 const MAX_FILE_BYTES = 1024 * 1024
 const MAX_HUNK_LINES = 20_000
 
@@ -36,11 +40,16 @@ const git = (cwd: string, args: string[], timeoutMs: number): Promise<string | u
     )
   })
 
-const untrackedOf = async (root: string, timeoutMs: number): Promise<Map<string, { size: number; mtimeMs: number }> | undefined> => {
+const untrackedOf = async (
+  root: string,
+  timeoutMs: number,
+  limit: number,
+): Promise<{ files: Map<string, { size: number; mtimeMs: number }>; complete: boolean } | undefined> => {
   const listed = await git(root, ['ls-files', '--others', '--exclude-standard', '-z'], timeoutMs)
   if (listed === undefined) return undefined
+  const names = listed.split('\0').filter(Boolean)
   const files = new Map<string, { size: number; mtimeMs: number }>()
-  for (const name of listed.split('\0').filter(Boolean).slice(0, MAX_UNTRACKED)) {
+  for (const name of names.slice(0, limit)) {
     try {
       const stat = fs.statSync(path.join(root, name))
       if (stat.isFile()) files.set(name, { size: stat.size, mtimeMs: stat.mtimeMs })
@@ -48,11 +57,11 @@ const untrackedOf = async (root: string, timeoutMs: number): Promise<Map<string,
       // Gone between the listing and the look.
     }
   }
-  return files
+  return { files, complete: names.length <= limit }
 }
 
 /** The project as a turn finds it, or nothing outside a git repository or past the time allowed. */
-export const takeSnapshot = async (cwd: string, timeoutMs = 3_000): Promise<Snapshot | undefined> => {
+export const takeSnapshot = async (cwd: string, timeoutMs = 3_000, limit = MAX_UNTRACKED): Promise<Snapshot | undefined> => {
   const started = Date.now()
   const left = () => Math.max(timeoutMs - (Date.now() - started), 1)
   // From the project's folder as the CLI names it, so a file reads the same in both lists (symbolic links).
@@ -64,9 +73,9 @@ export const takeSnapshot = async (cwd: string, timeoutMs = 3_000): Promise<Snap
   const stash = head ? await git(root, ['stash', 'create'], left()) : ''
   if (stash === undefined) return undefined
   const commit = stash.trim() || head || EMPTY_TREE
-  const untracked = await untrackedOf(root, left())
+  const untracked = await untrackedOf(root, left(), limit)
   if (!untracked || Date.now() - started > timeoutMs) return undefined
-  return { root, commit, untracked }
+  return { root, commit, untracked: untracked.files, complete: untracked.complete, taken: started }
 }
 
 const readText = (file: string): string | undefined => {
@@ -77,6 +86,17 @@ const readText = (file: string): string | undefined => {
     return text.includes('\0') ? undefined : text
   } catch {
     return undefined
+  }
+}
+
+/** Whether [file] was made at or after [since], by its birth time; unknown where the file system keeps none. */
+const madeSince = (file: string, since: number): 'after' | 'before' | 'unknown' => {
+  try {
+    const stat = fs.statSync(file)
+    if (stat.birthtimeMs > 0) return stat.birthtimeMs >= since ? 'after' : 'before'
+    return stat.mtimeMs < since ? 'before' : 'unknown'
+  } catch {
+    return 'before'
   }
 }
 
@@ -150,7 +170,7 @@ const settledOf = (root: string, diff: FileDiff): SettledFile => {
 }
 
 /** Every file changed since [snapshot], at most [MAX_SETTLED_FILES]; nothing when git cannot say in the time allowed. */
-export const footprint = async (snapshot: Snapshot, timeoutMs = 5_000): Promise<SettledFile[]> => {
+export const footprint = async (snapshot: Snapshot, timeoutMs = 5_000, limit = MAX_UNTRACKED): Promise<SettledFile[]> => {
   const { root, commit } = snapshot
   const diff = await git(
     root,
@@ -160,12 +180,18 @@ export const footprint = async (snapshot: Snapshot, timeoutMs = 5_000): Promise<
   if (diff === undefined) return []
   const files = parseDiff(diff).map((one) => settledOf(root, one))
 
-  const now = await untrackedOf(root, timeoutMs)
+  const listed = await untrackedOf(root, timeoutMs, limit)
+  const now = listed?.files
   if (now) {
     for (const [name, stat] of now) {
       const before = snapshot.untracked.get(name)
       const file = path.join(root, name)
-      if (!before) {
+      if (!before && !snapshot.complete) {
+        // Cut from the first list, it may have been there all along: new only if born after it, never undone.
+        const made = madeSince(file, snapshot.taken)
+        if (made === 'before') continue
+        files.push({ path: file, added: 0, removed: 0, ...(made === 'after' ? { created: true } : {}), uncounted: true })
+      } else if (!before) {
         const content = readText(file)
         files.push(
           content === undefined

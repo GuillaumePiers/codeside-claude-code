@@ -50,6 +50,23 @@ describe('scanCommands', () => {
     })
   })
 
+  it('reads a description written over several lines', () => {
+    write(path.join(project, '.claude', 'skills', 'folded', 'SKILL.md'), '---\nname: folded\ndescription: >\n  Audits a cluster\n  for weak roles.\nlicense: MIT\n---\n')
+    write(path.join(project, '.claude', 'skills', 'literal', 'SKILL.md'), '---\ndescription: |-\n  First line\n  Second line\n---\n')
+    write(path.join(project, '.claude', 'skills', 'plain', 'SKILL.md'), '---\ndescription: Starts here\n  and goes on\nargument-hint: <x>\n---\n')
+
+    expect(scanCommands(project)).toEqual({
+      folded: { description: 'Audits a cluster for weak roles.', argumentHint: '' },
+      literal: { description: 'First line\nSecond line', argumentHint: '' },
+      plain: { description: 'Starts here and goes on', argumentHint: '<x>' },
+    })
+  })
+
+  it('reads well past five hundred skills', () => {
+    for (let i = 0; i < 700; i++) write(path.join(home, 'skills', `skill-${String(i).padStart(3, '0')}`, 'SKILL.md'), '---\ndescription: x\n---\n')
+    expect(Object.keys(scanCommands(project))).toHaveLength(700)
+  })
+
   it("lets the project's command win over a personal one of the same name", () => {
     write(path.join(project, '.claude', 'commands', 'same.md'), '---\ndescription: project\n---\n')
     write(path.join(home, 'commands', 'same.md'), '---\ndescription: personal\n---\n')
