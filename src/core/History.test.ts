@@ -85,6 +85,17 @@ describe('transcripts on disk', () => {
     expect(listConversations(project, 1)).toHaveLength(1)
   })
 
+  it('reads a title with quotes and escapes whole, and lists a conversation seen through a link once', () => {
+    writeJsonl(path.join(folder, 'quoted.jsonl'), [user('hello'), { type: 'ai-title', aiTitle: 'Fix the "login" bug' }])
+    const linked = path.join(tempDir(), 'linked')
+    fs.symlinkSync(project, linked)
+    const twin = path.join(home, 'projects', slugFor(linked))
+    fs.mkdirSync(twin, { recursive: true })
+    fs.copyFileSync(path.join(folder, 'quoted.jsonl'), path.join(twin, 'quoted.jsonl'))
+
+    expect(listConversations(linked).map(({ id, title }) => ({ id, title }))).toEqual([{ id: 'quoted', title: 'Fix the "login" bug' }])
+  })
+
   it('shortens a long first message at a word', () => {
     writeJsonl(path.join(folder, 'long.jsonl'), [user('word '.repeat(40))])
     const [entry] = listConversations(project)

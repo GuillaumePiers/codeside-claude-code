@@ -510,7 +510,8 @@ lines.on('line', (line) => {
     return
   }
   if (text.includes('ask permission')) {
-    waiting = (answer) => finish(`permission: ${answer.behavior}${answer.message ? ` (${answer.message})` : ''}`)
+    waiting = (answer) =>
+      finish(`permission: ${answer.behavior}${answer.message ? ` (${answer.message})` : ''}${answer.updatedPermissions ? ' remembered' : ''}`)
     out({
       type: 'control_request',
       request_id: 'perm-1',
@@ -520,6 +521,7 @@ lines.on('line', (line) => {
         tool_use_id: 'tool-1',
         input: { command: 'ls -la' },
         decision_reason: '\u001b[1mneeds\u001b[0m approval',
+        ...(text.includes('unrememberable') ? { suppress_always_allow_rule: true } : {}),
       },
     })
     return

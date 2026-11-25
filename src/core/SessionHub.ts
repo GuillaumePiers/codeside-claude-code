@@ -2916,10 +2916,8 @@ export class SessionHub {
     if (!pending) return
     this.permissions.delete(id)
     const { tab, request } = pending
-    const response =
-      decision === 'deny'
-        ? deny('')
-        : allow(request.input, decision === 'always' ? rememberRules(request) : [])
+    const remember = decision === 'always' && !request.suppressAlwaysAllow
+    const response = decision === 'deny' ? deny('') : allow(request.input, remember ? rememberRules(request) : [])
     tab.process?.respond(request.requestId, response)
     this.stats.notePermission(request.toolName, decision)
     this.options.post({ type: 'permissionResolved', sessionId: tab.id, id, decision })

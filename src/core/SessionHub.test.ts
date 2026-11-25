@@ -757,6 +757,19 @@ describe('SessionHub', () => {
     expect((reply.event as { message: { content: { text: string }[] } }).message.content[0].text).toBe('permission: deny (The user declined.)')
   })
 
+  it('writes no rule for "always" on a request the CLI says may not be remembered', async () => {
+    const replyTo = async (text: string, sessionId: string): Promise<string> => {
+      hub!.handle({ type: 'prompt', sessionId, id: `p-${sessionId}`, text })
+      await waitFor(() => find('permission', (m) => m.sessionId === sessionId))
+      hub!.handle({ type: 'permissionDecision', id: 'perm-1', decision: 'always' })
+      const reply = await waitFor(() => find('agent', (m) => m.sessionId === sessionId && (m.event as Message).type === 'assistant'))
+      return (reply.event as { message: { content: { text: string }[] } }).message.content[0].text
+    }
+    make()
+    expect(await replyTo('ask permission', 't1')).toBe('permission: allow remembered')
+    expect(await replyTo('ask permission unrememberable', 't2')).toBe('permission: allow')
+  })
+
   it('tells the status bar what the tabs do, and puts a tab on screen from it', async () => {
     const said: (StatusSummary | undefined)[] = []
     make({ editor: { ...editorStub(), statusSummary: (summary) => said.push(summary) } })

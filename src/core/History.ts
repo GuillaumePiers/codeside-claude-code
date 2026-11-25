@@ -84,8 +84,12 @@ const scan = (file: string): { title: string; messages: number; aiTitle?: string
   for (const line of aliveLines(fs.readFileSync(file, 'utf8').split('\n'))) {
     if (!line.startsWith('{')) continue
     if (line.includes('"type":"ai-title"')) {
-      const match = /"aiTitle"\s*:\s*"([^"]+)"/.exec(line)
-      if (match?.[1]?.trim()) aiTitle = match[1]
+      try {
+        const named = (JSON.parse(line) as { aiTitle?: unknown }).aiTitle
+        if (typeof named === 'string' && named.trim()) aiTitle = named.trim()
+      } catch {
+        // A broken line names nothing.
+      }
       continue
     }
     if (line.includes('"type":"custom-title"')) {
@@ -114,16 +118,18 @@ const scan = (file: string): { title: string; messages: number; aiTitle?: string
 
 /** The project's conversations, newest first; [hidden] ones (a scenario run's) are left out. */
 export const listConversations = (workingDirectory: string, limit = 40, hidden: Set<string> = new Set()): HistoryEntry[] => {
-  const files = projectDirectories(workingDirectory).flatMap((dir) =>
-    fs
-      .readdirSync(dir)
-      .filter((name) => name.endsWith('.jsonl') && !hidden.has(name.slice(0, -'.jsonl'.length)))
-      .map((name) => {
-        const file = path.join(dir, name)
-        return { file, id: name.slice(0, -'.jsonl'.length), mtime: fs.statSync(file).mtimeMs }
-      }),
-  )
-  files.sort((a, b) => b.mtime - a.mtime)
+  const newest = new Map<string, { file: string; id: string; mtime: number }>()
+  for (const dir of projectDirectories(workingDirectory)) {
+    for (const name of fs.readdirSync(dir)) {
+      const id = name.slice(0, -'.jsonl'.length)
+      if (!name.endsWith('.jsonl') || hidden.has(id)) continue
+      const file = path.join(dir, name)
+      const mtime = fs.statSync(file).mtimeMs
+      // Under the project's path and under its real path: one conversation, the newer file.
+      if ((newest.get(id)?.mtime ?? -1) < mtime) newest.set(id, { file, id, mtime })
+    }
+  }
+  const files = [...newest.values()].sort((a, b) => b.mtime - a.mtime)
 
   const entries: HistoryEntry[] = []
   for (const { file, id, mtime } of files) {
