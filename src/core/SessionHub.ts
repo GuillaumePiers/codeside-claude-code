@@ -1263,11 +1263,17 @@ export class SessionHub {
     return read
   }
 
-  /** The tab's process, raised once the flags are known. */
+  /** The tab's process, raised once the flags are known; none for a tab closed meanwhile. */
   private async processFor(tab: Tab): Promise<ClaudeProcess | undefined> {
+    if (!this.isOpen(tab)) return undefined
     if (tab.process) return tab.process
     await this.flagsRead
+    if (!this.isOpen(tab)) return undefined
     return tab.process ?? this.start(tab)
+  }
+
+  private isOpen(tab: Tab): boolean {
+    return !this.disposed && this.tabs.get(tab.id) === tab
   }
 
   /** Whether "no questions" may be switched into: the CLI has to allow the switch, and no settings file forbid it. */
@@ -1552,6 +1558,7 @@ export class SessionHub {
       .then(() => (steering ? undefined : this.photograph(tab, uuid)))
       .then(() => this.processFor(tab))
       .then((process) => {
+        if (!this.isOpen(tab)) return
         if (!process) {
           this.setStatus(tab, 'idle')
           return

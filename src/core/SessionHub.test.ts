@@ -800,6 +800,23 @@ describe('SessionHub', () => {
     expect(all('picked')).toEqual([{ type: 'picked', kind: 'file', value: outside }])
   })
 
+  it('starts nothing for a message whose tab was closed before it reached the process', async () => {
+    const argsFile = path.join(home, 'args.jsonl')
+    process.env.FAKE_CLAUDE_ARGS = argsFile
+    try {
+      const saveAll = () => new Promise<void>((resolve) => setTimeout(resolve, 100))
+      make({ editor: { ...editorStub(), saveAll } })
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      hub!.handle({ type: 'closeSession', sessionId: 't1' })
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      const launches = fs.existsSync(argsFile) ? fs.readFileSync(argsFile, 'utf8').split('\n').filter((line) => line.includes('--print')) : []
+      expect(launches).toEqual([])
+      expect(find('error')).toBeUndefined()
+    } finally {
+      delete process.env.FAKE_CLAUDE_ARGS
+    }
+  })
+
   it('hands two messages sent in a row to the process in the order they were sent', async () => {
     let saves = 0
     // The first save is the slow one: the second message must not overtake it.
