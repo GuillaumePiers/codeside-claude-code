@@ -62,6 +62,8 @@ import { Footprints, isPrompt } from './Footprints'
 import { projectKey } from './scenarios/RunStore'
 import { type RunFacts, type StatusSummary, type TabFacts, statusSummary } from './StatusSummary'
 import { ownSize, textSizes } from './Typography'
+import { shellWord } from '../../webview/src/shellWords'
+import { notices } from './Notices'
 import {
   ASK_DISMISSED,
   ASK_TOOL,
@@ -269,7 +271,7 @@ const ERROR_LIMIT = 160
 
 /** The CLI can be verbose when it is unhappy; the strip above the results has room for one line. */
 const shortError = (message: string): string => {
-  const line = message.split('\n').map((l) => l.trim()).find((l) => l) ?? 'The search failed.'
+  const line = message.split('\n').map((l) => l.trim()).find((l) => l) ?? shellWord('searchFailedPlain')
   return line.length > ERROR_LIMIT ? `${line.slice(0, ERROR_LIMIT)}…` : line
 }
 
@@ -397,11 +399,12 @@ export class SessionHub {
       conversations: this.scenarioConversations,
       queue: new QueueStore(accountsDir, options.cwd, options.log),
       notify: (title, body) => options.editor?.notify?.(`${title}: ${body}`),
+      language: () => this.panelLanguage(),
       schedules: new ScheduleStore(accountsDir, options.cwd, options.log),
       author: () => {
         // Billed where the scenarios themselves run: the account in use.
         const env = this.accounts.variables(this.accounts.current())
-        if (!env) return { refused: 'The Claude account in use cannot be reached.' }
+        if (!env) return { refused: shellWord('accountUnreachable') }
         return {
           executable: this.executable,
           env,
@@ -1114,7 +1117,7 @@ export class SessionHub {
       })
     } catch (error) {
       this.options.log(`search failed: ${String(error)}`)
-      this.options.post({ type: 'searchResults', id, hits: [], terms: [], error: `The search failed: ${error instanceof Error ? error.message : String(error)}` })
+      this.options.post({ type: 'searchResults', id, hits: [], terms: [], error: shellWord('searchFailed', error instanceof Error ? error.message : String(error)) })
     }
   }
 
@@ -1133,7 +1136,7 @@ export class SessionHub {
       corpus = index.corpus()
     } catch (error) {
       this.options.log(`search: the corpus could not be written: ${String(error)}`)
-      if (!runs.finished(id)) failed('The conversations could not be prepared for the search.')
+      if (!runs.finished(id)) failed(shellWord('searchCorpusFailed'))
       return
     }
     // Taken back while the corpus was being written: never started, never paid for.
@@ -1554,7 +1557,7 @@ export class SessionHub {
           return
         }
         if (!process.sendPrompt(entry.text, entry.images, uuid, entry.context)) {
-          this.options.post({ type: 'error', sessionId, message: 'The message could not be sent to claude.' })
+          this.options.post({ type: 'error', sessionId, message: shellWord('sendFailed') })
           this.setStatus(tab, 'idle')
         }
       })
@@ -1666,7 +1669,7 @@ export class SessionHub {
       this.options.post({ type: 'mcpActionResult', ok: false, message: answer.error ?? '' })
       return
     }
-    this.options.post({ type: 'mcpActionResult', ok: true, message: `Reconnecting ${name}…` })
+    this.options.post({ type: 'mcpActionResult', ok: true, message: shellWord('mcpReconnecting', name) })
     // The handshake takes seconds: asked at once, the status would be the previous one.
     this.later(3_000, () => void this.mcpList(sessionId))
   }
@@ -1684,12 +1687,12 @@ export class SessionHub {
     }
     const url = str(answer.response.authUrl)
     if (!url) {
-      this.options.post({ type: 'mcpActionResult', ok: true, message: `${name} is signed in.` })
+      this.options.post({ type: 'mcpActionResult', ok: true, message: shellWord('mcpSignedIn', name) })
       this.later(2_000, () => void this.mcpList(sessionId))
       return
     }
     this.options.editor?.openExternal(url)
-    this.options.post({ type: 'mcpActionResult', ok: true, message: `Finish signing in to ${name} in the browser - the list updates itself.` })
+    this.options.post({ type: 'mcpActionResult', ok: true, message: shellWord('mcpSignInBrowser', name) })
     for (const delay of [10_000, 25_000, 60_000]) this.later(delay, () => void this.mcpList(sessionId))
   }
 
@@ -1713,7 +1716,7 @@ export class SessionHub {
     this.options.post({
       type: 'mcpActionResult',
       ok: true,
-      message: run.stdout.trim() || (message.type === 'mcpAdd' ? `Added ${name}.` : `Removed ${name}.`),
+      message: run.stdout.trim() || shellWord(message.type === 'mcpAdd' ? 'mcpAdded' : 'mcpRemoved', name),
     })
     const tab = this.tabs.get(sessionId)
     if (!tab?.process) return
@@ -1733,7 +1736,7 @@ export class SessionHub {
     const process = this.tabs.get(sessionId)?.process
     if (!process || !taskId) return
     const answer = await process.request('stop_task', { task_id: taskId })
-    if (!answer.response) this.options.post({ type: 'error', sessionId, message: `Couldn't stop the task: ${answer.error ?? ''}` })
+    if (!answer.response) this.options.post({ type: 'error', sessionId, message: shellWord('stopTaskFailed', answer.error ?? '') })
   }
 
   // --- Claude Code's own settings and the improve button -------------------------------
@@ -1787,7 +1790,7 @@ export class SessionHub {
     const list = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [])
     const env = this.accounts.variables(this.accounts.current())
     if (!env) {
-      this.options.post({ type: 'promptImproved', sessionId, id, error: 'The Claude account in use cannot be reached.' })
+      this.options.post({ type: 'promptImproved', sessionId, id, error: shellWord('accountUnreachable') })
       return
     }
     const result = await improvePrompt(this.executable, this.options.cwd, {
@@ -1929,11 +1932,12 @@ export class SessionHub {
       return
     }
     const name = path.basename(target)
+    const words = notices(this.panelLanguage())
     if (before === 'changed') {
-      editor.notify?.(`${name} no longer holds this turn's lines: opened as it is now`)
+      editor.notify?.(words.diffMoved(name))
       editor.openFile(target)
     } else {
-      editor.notify?.(before === 'missing' ? `${name} is gone` : `${name} could not be read`)
+      editor.notify?.(before === 'missing' ? words.diffGone(name) : words.diffUnreadable(name))
     }
   }
 
@@ -2119,7 +2123,7 @@ export class SessionHub {
     if (!data) return
     try {
       const file = saveDownload(name, data)
-      this.options.editor?.notify?.(`Saved ${path.basename(file)} in ${path.dirname(file)}`)
+      this.options.editor?.notify?.(notices(this.panelLanguage()).pictureSaved(path.basename(file), path.dirname(file)))
     } catch (error) {
       this.options.log(`the picture could not be saved: ${String(error)}`)
     }
@@ -2265,7 +2269,7 @@ export class SessionHub {
       this.options.post({
         type: 'error',
         sessionId: tab.id,
-        message: 'The Claude account chosen for new conversations cannot be reached. Sign in to it again or pick another one in the accounts screen.',
+        message: shellWord('newTabAccountUnreachable'),
       })
       return undefined
     }
@@ -2817,7 +2821,7 @@ export class SessionHub {
 
     const file = transcriptFile(this.options.cwd, conversationId)
     if (!file) {
-      this.options.post({ type: 'error', sessionId, message: 'This conversation is no longer on disk.' })
+      this.options.post({ type: 'error', sessionId, message: shellWord('conversationGone') })
       return
     }
     this.stats.noteResumed(sessionId, conversationId)

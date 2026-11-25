@@ -2629,6 +2629,26 @@ export const en = {
     usage: 'subscription windows and when they reset',
     codeReview: 'review a pull request',
   },
+  /** What the IDE says as a code the panel words (see shellWords.ts): errors and outcomes of its own. */
+  shellWords: {
+    sendFailed: 'The message could not be sent to claude.',
+    stopTaskFailed: (detail: string): string => `Couldn't stop the task: ${detail}`,
+    accountUnreachable: 'The Claude account in use cannot be reached.',
+    newTabAccountUnreachable: 'The Claude account chosen for new conversations cannot be reached. Sign in to it again or pick another one in the accounts screen.',
+    conversationGone: 'This conversation is no longer on disk.',
+    searchFailed: (detail: string): string => `The search failed: ${detail}`,
+    searchFailedPlain: 'The search failed.',
+    searchCorpusFailed: 'The conversations could not be prepared for the search.',
+    mcpReconnecting: (name: string): string => `Reconnecting ${name}…`,
+    mcpSignedIn: (name: string): string => `${name} is signed in.`,
+    mcpSignInBrowser: (name: string): string => `Finish signing in to ${name} in the browser - the list updates itself.`,
+    mcpAdded: (name: string): string => `Added ${name}.`,
+    mcpRemoved: (name: string): string => `Removed ${name}.`,
+    pluginNothing: 'Nothing to act on.',
+    cliSilent: 'The claude CLI did not answer.',
+    scenariosUnwritable: 'Scenarios cannot be written here.',
+    scenarioDraftFailed: 'The scenario could not be written.',
+  },
 }
 
 /**

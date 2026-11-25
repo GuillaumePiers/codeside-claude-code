@@ -39,6 +39,10 @@ whose copyright and license notices are kept unchanged. The interface in
   changing colour, so a little use at the start of a window stays green.
 - `webview/src/components/composerDom.ts`, `Composer.tsx`, `Header.tsx`, `webview/src/i18n/*.ts`: the hint
   on a folded paste's pencil and the label of a tab's close button, left in English, are translated.
+- `webview/src/shellWords.ts` (added) and its test, `webview/src/components/items/Rows.tsx`, `Mcp.tsx`,
+  `Plugins.tsx`, `Search.tsx`, `scenarios/NewScenarioForm.tsx`, `webview/src/feed/improve.ts`,
+  `webview/src/i18n/*.ts`: the errors and outcomes the extension sends as codes (`CODESIDE|<code>|<argument>`)
+  are worded in the panel's language.
 
 The VSCode extension in `src/` is new code replacing the original Kotlin
 JetBrains shell.

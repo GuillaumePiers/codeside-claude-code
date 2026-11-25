@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { claudeHome } from './History'
+import { shellWord } from '../../webview/src/shellWords'
 
 /**
  * The menu's plugins screen: every operation is a `claude plugin` subcommand, and its answer goes back
@@ -125,7 +126,7 @@ export class Plugins {
 
   private async action(args: string[]): Promise<void> {
     if (!args[args.length - 1]) {
-      this.options.post({ type: 'pluginActionResult', ok: false, message: 'Nothing to act on.' })
+      this.options.post({ type: 'pluginActionResult', ok: false, message: shellWord('pluginNothing') })
       return
     }
     const result = await this.run(args, ACTION_TIMEOUT)
@@ -134,6 +135,6 @@ export class Plugins {
   }
 
   private failure(result: RunResult): string {
-    return result.stderr.trim() || result.stdout.trim() || 'The claude CLI did not answer.'
+    return result.stderr.trim() || result.stdout.trim() || shellWord('cliSilent')
   }
 }
