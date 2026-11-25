@@ -12,7 +12,9 @@ whose copyright and license notices are kept unchanged. The interface in
 - `webview/src/vscodeHost.ts` (new): connects the interface to a VSCode webview, plays alert sounds
   (Web Audio, unlocked by the first press or key in the panel),
   marks the page's clipboard as native and scales the page from the panel's text size (CSS `zoom`, where
-  the JetBrains shell used its browser's zoom).
+  the JetBrains shell used its browser's zoom). Under that zoom it gives the page CSS pixels where the
+  browser answers in screen pixels (rectangles, pointer positions, window size, points looked up, `@media`
+  lengths and `matchMedia`), as a browser's zoom would.
 - `webview/public/sounds/` (added): the alert sounds, served with the page.
 - `webview/src/bridge.ts`: loads the file above; declares the native-clipboard mark.
 - `webview/src/clipboard.ts`: the Linux clipboard bridge stays off where the host marks its clipboard as
