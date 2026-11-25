@@ -50,7 +50,7 @@ interface VoiceInputProps {
  * answer.
  */
 const DICTATION_URL =
-  'https://notastream.com/?utm_source=amazing-claude-code&utm_medium=plugin&utm_campaign=voice-input'
+  'https://notastream.com/?utm_source=codeside&utm_medium=plugin&utm_campaign=voice-input'
 
 /** The other product's name - written the same in every language, so it never enters the dictionaries. */
 const DICTATION_PRODUCT = 'notastream'

@@ -3,6 +3,7 @@ import { formatDuration } from '../../feed/tools'
 import { useFieldHistory } from '../../hooks/useFieldHistory'
 import { useTicking } from '../../hooks/useTicking'
 import { useT } from '../../i18n'
+import { shellWordsOf } from '../../shellWords'
 import { Overlay } from './Overlay'
 import s from './scenarios.module.css'
 
@@ -118,7 +119,7 @@ export const NewScenarioForm = ({
           the only thing on the screen that moves while a model works for half a minute. */}
       {drafting ? <div className={s.draftBar} /> : <p className={s.overlayHint}>{t.scenarios.draft.keys}</p>}
 
-      {error ? <p className={s.draftError}>{error}</p> : null}
+      {error ? <p className={s.draftError}>{shellWordsOf(t, error)}</p> : null}
 
       <div className={s.overlayLabel}>{t.scenarios.editor.shelf}</div>
       <span className={s.segmented}>

@@ -9,5 +9,13 @@
   "command.newTab": "Codeside: Nova aba",
   "command.closeTab": "Codeside: Fechar aba",
   "command.reopenTab": "Codeside: Reabrir aba fechada",
-  "command.queue": "Codeside: Colocar mensagem na fila"
+  "command.queue": "Codeside: Colocar mensagem na fila",
+  "config.claudePath": "Caminho do executável claude. Deixe vazio para usar o do PATH.",
+  "config.dockSide": "Onde fica o painel do Codeside, para que ele desenhe a borda do lado do editor. O VSCode não diz a uma visualização para onde ela foi movida.",
+  "config.dockSide.auto": "O lado da barra lateral principal (workbench.sideBar.location).",
+  "config.dockSide.left": "O painel fica à esquerda do editor.",
+  "config.dockSide.right": "O painel fica à direita do editor (a barra lateral secundária, por exemplo).",
+  "config.dockSide.bottom": "O painel fica abaixo do editor (o painel inferior).",
+  "config.statusBar": "Mostrar na barra de status o que as abas do Codeside estão fazendo: alguém esperado, um limite de uso, trabalho em andamento.",
+  "config.idleSleepMinutes": "Minutos após os quais uma aba parada libera seu processo do Claude Code; a próxima mensagem o inicia de novo na mesma conversa. 0 mantém todos os processos."
 }

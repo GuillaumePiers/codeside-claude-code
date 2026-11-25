@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { tempDir } from './__fixtures__/fakeClaude'
-import { FOOTPRINT_DAYS, Footprints, MAX_FOOTPRINT_BYTES } from './Footprints'
+import { FOOTPRINT_DAYS, Footprints, MAX_FOOTPRINT_BYTES, turnsHeld } from './Footprints'
 import type { SettledFile } from './TurnFootprint'
 
 const T1 = '11111111-1111-4111-8111-111111111111'
@@ -37,6 +37,14 @@ describe('Footprints', () => {
     expect(store.read(T1)).toEqual([{ path: '/p/big.txt', added: 1, removed: 0, created: true }])
     store.keep('../escape', [file])
     expect(fs.readdirSync(dir)).toEqual([`${T1}.json`])
+  })
+
+  it('names the turns another transcript still holds, a fork\'s', () => {
+    const dir = tempDir()
+    fs.writeFileSync(path.join(dir, 'fork.jsonl'), `${JSON.stringify(prompt(T1))}\n`)
+    fs.writeFileSync(path.join(dir, 'notes.txt'), JSON.stringify(prompt(T2)))
+    expect(turnsHeld([dir, path.join(dir, 'missing')], [T1, T2])).toEqual(new Set([T1]))
+    expect(turnsHeld([dir], [])).toEqual(new Set())
   })
 
   it('forgets the turns of a deleted conversation, and the old ones', () => {

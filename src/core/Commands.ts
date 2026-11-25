@@ -15,7 +15,7 @@ export interface CommandHint {
   argumentHint: string
 }
 
-const MAX_COMMANDS = 500
+const MAX_COMMANDS = 5000
 
 /** The frontmatter fields of a command or skill file, by name; empty when there is none. */
 export const frontmatterOf = (file: string): ((name: string) => string) => {
@@ -25,10 +25,21 @@ export const frontmatterOf = (file: string): ((name: string) => string) => {
   } catch {
     text = ''
   }
-  const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? ''
+  const lines = (/^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '').split(/\r?\n/)
   return (name: string): string => {
-    const match = new RegExp(`^${name}:\\s*(.*)$`, 'm').exec(block)
-    return (match?.[1] ?? '').trim().replace(/^(['"])(.*)\1$/, '$2')
+    const at = lines.findIndex((line) => line.startsWith(`${name}:`))
+    if (at < 0) return ''
+    const first = (lines[at] ?? '').slice(name.length + 1).trim()
+    // A value may go on over the indented lines below it: `>` folds them, `|` keeps their breaks.
+    const more: string[] = []
+    for (const line of lines.slice(at + 1)) {
+      if (line.trim() && !/^\s/.test(line)) break
+      more.push(line.trim())
+    }
+    const block = /^([|>])[-+]?\d*$/.exec(first)?.[1]
+    if (block === '|') return more.join('\n').trim()
+    const words = [block ? '' : first, ...more].filter(Boolean).join(' ')
+    return block ? words : words.replace(/^(['"])(.*)\1$/s, '$2')
   }
 }
 

@@ -177,6 +177,13 @@ const read = (file: string): string | undefined => {
   }
 }
 
+/** [text], worked on with bare line breaks, back in the breaks [current] mostly uses. */
+const inBreaksOf = (current: string, text: string): string => {
+  const windows = current.split('\r\n').length - 1
+  const bare = current.split('\n').length - 1 - windows
+  return windows > bare ? text.replace(/\r?\n/g, '\r\n') : text
+}
+
 const write = (file: string, text: string): void => {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.writeFileSync(file, text)
@@ -217,7 +224,8 @@ export const applyToFile = (file: string, edits: Edit[], restore: boolean): Outc
       fs.rmSync(file)
       return done
     }
-    if (result.text !== current) fs.writeFileSync(file, result.text)
+    const text = inBreaksOf(current, result.text)
+    if (text !== current) fs.writeFileSync(file, text)
     return done
   } catch {
     return 'failed'

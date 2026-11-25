@@ -61,6 +61,8 @@ describe('ClaudeProcess', () => {
       '--permission-mode', 'default',
       '--resume', 'conv-1',
     ])
+    await waitFor(() => (fs.readFileSync(argsFile, 'utf8').includes('"ultracode":true') ? true : undefined))
+    expect(fs.readFileSync(argsFile, 'utf8')).toContain('["control","apply_flag_settings",{"subtype":"apply_flag_settings","settings":{"effortLevel":"xhigh","ultracode":true}}]')
   })
 
   it('leaves the effort to the CLI on auto', async () => {

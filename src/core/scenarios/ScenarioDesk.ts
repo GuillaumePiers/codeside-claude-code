@@ -1,5 +1,7 @@
 import type { Scenario, ScenarioQueueState, ScenarioQueued, ScenarioSchedule } from '../../../webview/src/protocol'
 import { cardRuns, missingInputs, runnable } from '../../../webview/src/scenarios/rules'
+import { shellWord } from '../../../webview/src/shellWords'
+import { notices, type Notices } from '../Notices'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { commandFiles, frontmatterOf, pluginFolders } from '../Commands'
@@ -28,8 +30,6 @@ const LIVE_MS = 1_000
 const CLOCK_MS = 30_000
 /** How much of a run's first answer names it in a notification. */
 const MARK_CHARS = 40
-const QUEUE_TITLE = 'Scenario queue'
-const SCHEDULE_TITLE = 'Scheduled scenario'
 
 /** What a run's start needs from the hub: how to raise its processes on which account, or why it cannot. */
 export type LaunchAnswer = { launch: EngineLaunch; account: string } | { refused: string }
@@ -53,6 +53,8 @@ export interface ScenarioDeskOptions {
   schedules?: ScheduleStore
   /** A word in the editor's own corner, for a run nobody may be looking at. */
   notify?: (title: string, body: string) => void
+  /** The panel's language, for those notifications. */
+  language?: () => string
   clockMs?: number
   now?: () => number
   log: (line: string) => void
@@ -97,7 +99,7 @@ export const answerLabel = (inputs: Record<string, string>, chars: number): stri
 
 const ERROR_LIMIT = 160
 const shortError = (message: string): string => {
-  const line = message.split('\n').map((l) => l.trim()).find((l) => l) ?? 'The scenario could not be written.'
+  const line = message.split('\n').map((l) => l.trim()).find((l) => l) ?? shellWord('scenarioDraftFailed')
   return line.length > ERROR_LIMIT ? `${line.slice(0, ERROR_LIMIT)}…` : line
 }
 
@@ -491,7 +493,8 @@ export class ScenarioDesk {
       clearInterval(this.beat)
       this.beat = undefined
     }
-    this.announce(said, record.state === 'done' ? 'finished' : record.state === 'stopped' ? 'stopped' : record.error.trim() || 'stopped on a failure')
+    const words = this.words()
+    this.announce(said, record.state === 'done' ? words.runFinished : record.state === 'stopped' ? words.runStopped : record.error.trim() || words.runFailed)
     void this.stepQueue()
   }
 
@@ -551,7 +554,8 @@ export class ScenarioDesk {
     this.sendQueue(decided.queue)
     if (decided.kind === 'follow') return
     if (decided.kind === 'hold') {
-      this.announce(QUEUE_TITLE, `Stopped: ${decided.queue.heldName || 'the run before'} did not finish. Nothing after it will start.`)
+      const words = this.words()
+      this.announce(words.queueTitle, decided.queue.heldName ? words.queueHeld(decided.queue.heldName) : words.queueHeldPrevious)
       return
     }
     const { entry } = decided
@@ -568,7 +572,7 @@ export class ScenarioDesk {
     if (!refusal) return
     queue.putBack(entry, refusal)
     this.sendQueue()
-    this.announce(QUEUE_TITLE, `Stopped: ${entry.scenarioName} would not start. It is still first in line.`)
+    this.announce(this.words().queueTitle, this.words().queueNotStarted(entry.scenarioName))
   }
 
   private aheadOf(queue: ScenarioQueueState): QueueRules.QueueAhead {
@@ -604,7 +608,7 @@ export class ScenarioDesk {
     const drafted = (body: Record<string, unknown>): void => {
       if (!this.drafts.finished(id)) this.post({ type: 'scenarioDrafted', id, ...body })
     }
-    const answer = this.options.author?.() ?? { refused: 'Scenarios cannot be written here.' }
+    const answer = this.options.author?.() ?? { refused: shellWord('scenariosUnwritable') }
     if ('refused' in answer) return drafted({ error: answer.refused })
     const home = claudeHome()
     const plugins = pluginFolders(home).map((plugin) => plugin.installPath)
@@ -715,7 +719,8 @@ export class ScenarioDesk {
       hours.settle(hour.id, dueAt, now, refusal === undefined)
       if (refusal && refusal !== 'missed') {
         const name = this.store.find(hour.scenarioId, hour.scope)?.name ?? hour.scenarioId
-        this.announce(SCHEDULE_TITLE, refusal === 'busy' ? `${name} did not start: its previous scheduled run is still going.` : `${name} did not start (${refusal}).`)
+        const words = this.words()
+        this.announce(words.scheduleTitle, refusal === 'busy' ? words.scheduleBusy(name) : words.scheduleRefused(name, refusal))
       }
     }
     if (moved) this.sendList()
@@ -729,6 +734,14 @@ export class ScenarioDesk {
     const crowded = [...this.live.values()].filter((holder) => holder.engine.run.scenarioId === record.scenarioId).length > 1
     const said = [answer, !answer || crowded ? clockOf(record.startedAt) : ''].filter((part) => part).join(' · ')
     return said ? `${record.scenarioName} - ${said}` : record.scenarioName
+  }
+
+  private words(): Notices {
+    try {
+      return notices(this.options.language?.() ?? 'en')
+    } catch {
+      return notices('en')
+    }
   }
 
   private announce(title: string, body: string): void {

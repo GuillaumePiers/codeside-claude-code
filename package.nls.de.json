@@ -9,5 +9,13 @@
   "command.newTab": "Codeside: Neuer Tab",
   "command.closeTab": "Codeside: Tab schließen",
   "command.reopenTab": "Codeside: Geschlossenen Tab wieder öffnen",
-  "command.queue": "Codeside: Nachricht in die Warteschlange stellen"
+  "command.queue": "Codeside: Nachricht in die Warteschlange stellen",
+  "config.claudePath": "Pfad zur claude-Programmdatei. Leer lassen, um die aus dem PATH zu verwenden.",
+  "config.dockSide": "Wo das Codeside-Panel steht, damit es seinen Rand auf der Seite des Editors zeichnet. VSCode sagt einer Ansicht nicht, wohin sie verschoben wurde.",
+  "config.dockSide.auto": "Die Seite der primären Seitenleiste (workbench.sideBar.location).",
+  "config.dockSide.left": "Das Panel steht links vom Editor.",
+  "config.dockSide.right": "Das Panel steht rechts vom Editor (zum Beispiel die sekundäre Seitenleiste).",
+  "config.dockSide.bottom": "Das Panel steht unter dem Editor (das untere Panel).",
+  "config.statusBar": "In der Statusleiste anzeigen, was die Codeside-Tabs tun: jemand wird erwartet, ein Nutzungslimit, laufende Arbeit.",
+  "config.idleSleepMinutes": "Minuten, nach denen ein ruhender Tab seinen Claude-Code-Prozess freigibt; die nächste Nachricht startet ihn wieder im selben Gespräch. 0 behält jeden Prozess."
 }

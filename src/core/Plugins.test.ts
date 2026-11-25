@@ -86,7 +86,7 @@ describe('Plugins', () => {
   it('reports a CLI that is not there', async () => {
     executable = path.join(home, 'no-such-claude')
     await plugins().marketplaces()
-    expect(posted).toEqual([{ type: 'pluginActionResult', ok: false, message: 'The claude CLI did not answer.' }])
+    expect(posted).toEqual([{ type: 'pluginActionResult', ok: false, message: 'CODESIDE|cliSilent' }])
   })
 
   it('runs an action without -y, then sends the list again', async () => {
@@ -108,7 +108,7 @@ describe('Plugins', () => {
 
   it('refuses an action on nothing without calling the CLI', async () => {
     await plugins().pluginAction('enable', '')
-    expect(posted[0]).toEqual({ type: 'pluginActionResult', ok: false, message: 'Nothing to act on.' })
+    expect(posted[0]).toEqual({ type: 'pluginActionResult', ok: false, message: 'CODESIDE|pluginNothing' })
     expect(runs()).toEqual([['plugin', 'list', '--json', '--available']])
   })
 

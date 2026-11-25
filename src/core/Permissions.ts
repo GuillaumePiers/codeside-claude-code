@@ -78,13 +78,10 @@ export const deny = (message: string): Record<string, unknown> => ({
 })
 
 /**
- * The rule written for "Always allow": the CLI's own suggestion when it made one, otherwise the whole
- * tool, in the project's local settings (.claude/settings.local.json).
+ * What "Always allow" keeps: the changes the CLI itself offered (a rule, a mode for the session, a folder), as
+ * the terminal applies them. None offered, or the CLI forbids remembering: nothing, and the card has no button.
  */
-export const rememberRules = (request: ToolPermission): unknown[] => {
-  const offered = request.suggestions.filter(
-    (suggestion) => (suggestion as Record<string, unknown>)?.type === 'addRules',
-  )
-  if (offered.length > 0) return offered
-  return [{ type: 'addRules', rules: [{ toolName: request.toolName }], behavior: 'allow', destination: 'localSettings' }]
-}
+export const rememberRules = (request: ToolPermission): unknown[] =>
+  request.suppressAlwaysAllow
+    ? []
+    : request.suggestions.filter((suggestion) => typeof (suggestion as Record<string, unknown> | null)?.type === 'string')

@@ -3,6 +3,7 @@ import type { AvailablePluginInfo, InstalledPluginInfo, PluginMarketplaceInfo } 
 import { SkeletonBar } from './Skeleton'
 import s from './sideMenu.module.css'
 import { useT } from '../i18n'
+import { shellWordsOf } from '../shellWords'
 import { useFieldHistory } from '../hooks/useFieldHistory'
 
 type View = 'installed' | 'browse' | 'marketplaces'
@@ -129,7 +130,7 @@ export const Plugins = ({
 
       {message ? (
         <div className={message.ok ? `${s.message} ${s.messageOk}` : `${s.message} ${s.messageBad}`}>
-          {message.text}
+          {shellWordsOf(t, message.text)}
         </div>
       ) : null}
 

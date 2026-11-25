@@ -76,6 +76,7 @@ import {
   rebuildDom,
   relabelChips,
   removeChip,
+  retitleExpandButtons,
   scrollCaretIntoView,
   splitTokens,
   takeKeyboard,
@@ -674,6 +675,10 @@ export const Composer = ({
     if (tokens === lastReported.current) return
     fillField()
   }, [tokens])
+
+  useEffect(() => {
+    if (input.current) retitleExpandButtons(input.current, t.pasteCollapse.expand)
+  }, [t.pasteCollapse.expand])
 
   /**
    * Each layout draws the field inside markup of its own (see the three returns at the end of this file),
@@ -2220,6 +2225,7 @@ export const Composer = ({
       contentEditable
       suppressContentEditableWarning
       data-placeholder={placeholder}
+      data-expand-hint={t.pasteCollapse.expand}
       /* The phrase being dictated, drawn after everything in the field by a pseudo-element (see
          .field[data-voice] in the styles). An attribute rather than a node on purpose: a node here would
          become part of the draft the moment the field was read, and changing it mid-composition would take

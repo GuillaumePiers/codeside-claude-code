@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useLocale, useT, type Dict } from '../../i18n'
 import type { StatisticsData } from '../../protocol'
 import { tokenBars, tokenSummary, type BarSpan, type BarTick, type Range, type TokenBar, type TokenSummary } from '../../stats/compute'
 import { clock, monthYear, shortDate, tokenAmount, tokenScale } from '../../stats/format'
@@ -52,17 +53,9 @@ export const scaleTop = (values: number[], floor: number): number => {
   return Math.ceil(highest / step) * step
 }
 
-/**
- * Where the tokens come from, on the card's label: they are not the panel's own turns, and a figure that
- * looks four times the size of what the panel showed before has to say why.
- */
-const TOKENS_SOURCE =
-  "Read from Claude Code's own transcripts: every session on this machine, subagents and scenario runs included"
-
-/** Said instead of "nothing spent" while the IDE is still reading the transcripts. */
-export const COUNTING_TOKENS = "counting the tokens in Claude Code's transcripts…"
-
 export const TokenCard = ({ data, range }: TokenCardProps) => {
+  const t = useT()
+  const locale = useLocale()
   const row = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
 
@@ -77,7 +70,7 @@ export const TokenCard = ({ data, range }: TokenCardProps) => {
     return () => observer.disconnect()
   }, [])
 
-  const bars = useMemo(() => tokenBars(data, range, width), [data, range, width])
+  const bars = useMemo(() => tokenBars(data, range, width, locale), [data, range, width, locale])
   const summary = useMemo(() => tokenSummary(data, range), [data, range])
   const oneDay = range.days === 1
   const reading = data.tokensReading === true
@@ -88,15 +81,15 @@ export const TokenCard = ({ data, range }: TokenCardProps) => {
   return (
     <div className={s.chartCard}>
       <div className={s.labelRow}>
-        <span className={s.label} data-tooltip={TOKENS_SOURCE}>
-          {cardTitle(bars.span, oneDay)}
+        <span className={s.label} data-tooltip={t.stats.tokensSource}>
+          {cardTitle(t, bars.span, oneDay)}
         </span>
         <span className={`${s.labelNote} ${s.labelNoteFills}`}>
-          {oneDay ? todayNote(summary, peak, reading) : rangeNote(summary, reading)}
+          {oneDay ? todayNote(t, summary, peak, reading) : rangeNote(t, locale, summary, reading)}
         </span>
         {!oneDay && summary.average ? (
-          <span className={s.labelAside} data-tooltip={averageBasis(summary.average, range.from)}>
-            average <span className={s.labelAsideFigure}>{tokenAmount(summary.average.tokens)}</span> a day
+          <span className={s.labelAside} data-tooltip={averageBasis(t, locale, summary.average, range.from)}>
+            {t.stats.averageBefore} <span className={s.labelAsideFigure}>{tokenAmount(summary.average.tokens)}</span> {t.stats.averageAfter}
           </span>
         ) : null}
       </div>
@@ -109,12 +102,12 @@ export const TokenCard = ({ data, range }: TokenCardProps) => {
             </span>
           ))}
 
-          <div className={s.barsRow} ref={row} role="img" aria-label={cardTitle(bars.span, oneDay).toLowerCase()}>
+          <div className={s.barsRow} ref={row} role="img" aria-label={cardTitle(t, bars.span, oneDay).toLowerCase()}>
             {bars.bars.map((bar, index) => (
               <span
                 key={`${bar.from}-${bar.hour}`}
                 className={`${s.barSlot} ${startsDay(bar, index, bars.span, oneDay) ? s.barSlotDay : ''} ${bar.weekend ? s.barSlotWeekend : ''}`}
-                data-tooltip={bar.ahead ? undefined : barTip(bar, bars.span, oneDay, index === bars.peak)}
+                data-tooltip={bar.ahead ? undefined : barTip(t, locale, bar, bars.span, oneDay, index === bars.peak)}
               >
                 {bar.tokens > 0 && !bar.ahead ? (
                   <span
@@ -141,12 +134,25 @@ export const TokenCard = ({ data, range }: TokenCardProps) => {
 }
 
 /** "THE TOKENS OF TODAY", "TOKENS BY THE HOUR", "TOKENS BY 4 HOURS", "TOKENS BY 2 WEEKS" - what one bar is. */
-const cardTitle = (span: BarSpan, oneDay: boolean): string => {
-  if (oneDay) return 'THE TOKENS OF TODAY'
-  if (span === 1) return 'TOKENS BY THE HOUR'
-  if (typeof span === 'number') return `TOKENS BY ${span} HOURS`
-  if (span === 'day' || span === 'week' || span === 'month') return `TOKENS BY THE ${span.toUpperCase()}`
-  return `TOKENS BY ${span.toUpperCase()}`
+const cardTitle = (t: Dict, span: BarSpan, oneDay: boolean): string => {
+  const words = t.stats.chart
+  if (oneDay) return words.today
+  if (span === 1) return words.hour
+  if (typeof span === 'number') return words.hours(span)
+  switch (span) {
+    case 'day':
+      return words.day
+    case '2 days':
+      return words.twoDays
+    case '3 days':
+      return words.threeDays
+    case 'week':
+      return words.week
+    case '2 weeks':
+      return words.twoWeeks
+    default:
+      return words.month
+  }
 }
 
 /**
@@ -182,30 +188,29 @@ const clockEnd = (hour: number): string => (hour === 24 ? '24:00' : clock(hour))
  * The last part is there because the lit bar is the one thing on the card nothing explains: hovering says
  * that it is the most there was, rather than a state of its own.
  */
-const barTip = (bar: TokenBar, span: BarSpan, oneDay: boolean, busiest: boolean): string => {
+const barTip = (t: Dict, locale: string, bar: TokenBar, span: BarSpan, oneDay: boolean, busiest: boolean): string => {
   const when =
     typeof span === 'number'
-      ? `${oneDay ? '' : `${shortDate(bar.from)} · `}${span === 1 ? clock(bar.hour) : `${clock(bar.hour)}-${clockEnd(bar.end)}`}`
+      ? `${oneDay ? '' : `${shortDate(bar.from, locale)} · `}${span === 1 ? clock(bar.hour) : `${clock(bar.hour)}-${clockEnd(bar.end)}`}`
       : span === 'month'
-        ? monthYear(bar.from)
+        ? monthYear(bar.from, locale)
         : bar.from === bar.to
-          ? shortDate(bar.from)
-          : `${shortDate(bar.from)} - ${shortDate(bar.to)}`
-  const spent = bar.tokens > 0 ? `${tokenAmount(bar.tokens)} tokens` : 'quiet'
-  return `${when} · ${spent}${busiest ? ' · the busiest' : ''}`
+          ? shortDate(bar.from, locale)
+          : `${shortDate(bar.from, locale)} - ${shortDate(bar.to, locale)}`
+  const spent = bar.tokens > 0 ? t.stats.barTokens(tokenAmount(bar.tokens)) : t.stats.barQuiet
+  return `${when} · ${spent}${busiest ? ` · ${t.stats.barBusiest}` : ''}`
 }
 
 /** "1.53B so far · busiest 03:00 with 278M". */
-const todayNote = (summary: TokenSummary, peak: TokenBar | null, reading: boolean): string => {
-  if (!peak) return reading ? COUNTING_TOKENS : 'no tokens spent today yet'
-  return `${tokenAmount(summary.total)} so far · busiest ${clock(peak.hour)} with ${tokenAmount(peak.tokens)}`
+const todayNote = (t: Dict, summary: TokenSummary, peak: TokenBar | null, reading: boolean): string => {
+  if (!peak) return reading ? t.stats.countingTokens : t.stats.noneTodayYet
+  return t.stats.todayNote(tokenAmount(summary.total), clock(peak.hour), tokenAmount(peak.tokens))
 }
 
 /** "12.4B in all · busiest day 3.16B on Oct 15". */
-const rangeNote = (summary: TokenSummary, reading: boolean): string => {
-  if (!summary.busiest) return reading ? COUNTING_TOKENS : 'no tokens spent in this range yet'
-  const busiest = `${tokenAmount(summary.busiest.tokens)} on ${shortDate(summary.busiest.date)}`
-  return `${tokenAmount(summary.total)} in all · busiest day ${busiest}`
+const rangeNote = (t: Dict, locale: string, summary: TokenSummary, reading: boolean): string => {
+  if (!summary.busiest) return reading ? t.stats.countingTokens : t.stats.noneRangeYet
+  return t.stats.rangeNote(tokenAmount(summary.total), tokenAmount(summary.busiest.tokens), shortDate(summary.busiest.date, locale))
 }
 
 /**
@@ -213,7 +218,5 @@ const rangeNote = (summary: TokenSummary, reading: boolean): string => {
  * the first one Claude Code's transcripts still hold". Nothing when it is the whole range: then the figure
  * needs no footnote.
  */
-const averageBasis = (average: { from: string; days: number }, rangeFrom: string): string | undefined =>
-  average.from > rangeFrom
-    ? `Over the ${average.days} days from ${shortDate(average.from)}, the first one Claude Code's transcripts still hold`
-    : undefined
+const averageBasis = (t: Dict, locale: string, average: { from: string; days: number }, rangeFrom: string): string | undefined =>
+  average.from > rangeFrom ? t.stats.averageBasis(average.days, shortDate(average.from, locale)) : undefined

@@ -30,6 +30,7 @@ import s from '../feed.module.css'
 import { Caret } from './Caret'
 import { CopyButton } from './CopyButton'
 import { FORK_WHOLE, forkCodeOf } from '../../feed/rewind'
+import { shellWordsOf } from '../../shellWords'
 import { refusalWords } from '../RewindDialog'
 
 /**
@@ -748,5 +749,5 @@ export const ErrorRow = ({
 const errorWords = (t: ReturnType<typeof useT>, message: string): string => {
   if (message === FORK_WHOLE) return t.feed.forkWhole
   const code = forkCodeOf(message)
-  return code ? t.feed.forkCode(refusalWords(t, code)) : message
+  return code ? t.feed.forkCode(refusalWords(t, code)) : shellWordsOf(t, message)
 }

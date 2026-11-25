@@ -1,5 +1,3 @@
-import * as fs from 'node:fs'
-import * as path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   ACHIEVEMENTS,
@@ -16,6 +14,7 @@ import {
   tierOf,
 } from './Achievements'
 import { StatsSnapshot, emptyDay } from './StatsData'
+import { ACHIEVEMENTS as INTERFACE } from '../../../webview/src/stats/catalogue'
 
 const days = (...dates: string[]): number[] => dates.map((date) => Date.parse(date) / 86_400_000)
 const definition = (id: string) => ACHIEVEMENTS.find((d) => d.id === id)!
@@ -27,21 +26,13 @@ describe('the achievements', () => {
   })
 
   it('are the ones the interface names, in the same order', () => {
-    const catalogue = fs.readFileSync(path.join(__dirname, '../../../webview/src/stats/catalogue.ts'), 'utf8')
-    // An achievement's id sits two levels in, a group's one level in: the indent tells them apart.
-    const ids = [...catalogue.matchAll(/\n {8}id: '([a-z-]+)'/g)].map((match) => match[1])
-    expect(ACHIEVEMENTS.map((d) => d.id)).toEqual(ids)
+    expect(ACHIEVEMENTS.map((d) => d.id)).toEqual(INTERFACE.map((spec) => spec.id))
   })
 
   it('agree with the interface on how many lines each has', () => {
-    const catalogue = fs.readFileSync(path.join(__dirname, '../../../webview/src/stats/catalogue.ts'), 'utf8')
-    const ids = [...catalogue.matchAll(/\n {8}id: '([a-z-]+)'/g)]
-    const declared = [...catalogue.matchAll(/\n {8}steps: (\d+)/g)].map((match) => {
-      const owner = ids.filter((id) => id.index < match.index).at(-1)![1]
-      return [owner, Number(match[1])] as const
-    })
+    const declared = INTERFACE.filter((spec) => spec.steps !== undefined)
     expect(declared.length).toBeGreaterThan(0)
-    for (const [id, count] of declared) expect(definition(id).ladder?.length, id).toBe(count)
+    for (const spec of declared) expect(definition(spec.id).ladder?.length, spec.id).toBe(spec.steps)
   })
 
   it('count the lines a ladder crosses and name the next', () => {

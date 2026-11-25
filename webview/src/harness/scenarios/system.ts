@@ -1209,8 +1209,8 @@ export const scenariosSystem: Scenario[] = [
     checkpoint('The conversation runs on the chosen Fable', [
       shell({
         type: 'init',
-        projectName: 'amazing-claude-code',
-        workingDirectory: '/Users/max/Documents/Projects/amazing-claude-code',
+        projectName: 'codeside',
+        workingDirectory: '/Users/max/Documents/Projects/codeside',
         preferences: { model: 'fable', effort: 'xhigh', mode: 'bypassPermissions' },
       }),
       // Without the catalogue the choice cannot be expanded: "fable" alone does not say which identifier
@@ -1274,8 +1274,8 @@ export const scenariosSystem: Scenario[] = [
     checkpoint('The 1M model is chosen', [
       shell({
         type: 'init',
-        projectName: 'amazing-claude-code',
-        workingDirectory: '/Users/max/Documents/Projects/amazing-claude-code',
+        projectName: 'codeside',
+        workingDirectory: '/Users/max/Documents/Projects/codeside',
         preferences: { model: 'opus[1m]', effort: 'high', mode: 'acceptEdits' },
       }),
       shell({

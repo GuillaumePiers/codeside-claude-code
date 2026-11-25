@@ -9,5 +9,13 @@
   "command.newTab": "Codeside: Pestaña nueva",
   "command.closeTab": "Codeside: Cerrar pestaña",
   "command.reopenTab": "Codeside: Reabrir pestaña cerrada",
-  "command.queue": "Codeside: Poner mensaje en cola"
+  "command.queue": "Codeside: Poner mensaje en cola",
+  "config.claudePath": "Ruta del ejecutable claude. Déjala vacía para usar el del PATH.",
+  "config.dockSide": "Dónde está el panel de Codeside, para que dibuje su borde del lado del editor. VSCode no le dice a una vista adónde se movió.",
+  "config.dockSide.auto": "El lado de la barra lateral principal (workbench.sideBar.location).",
+  "config.dockSide.left": "El panel está a la izquierda del editor.",
+  "config.dockSide.right": "El panel está a la derecha del editor (la barra lateral secundaria, por ejemplo).",
+  "config.dockSide.bottom": "El panel está debajo del editor (el panel inferior).",
+  "config.statusBar": "Mostrar en la barra de estado lo que hacen las pestañas de Codeside: alguien esperado, un límite de uso, trabajo en curso.",
+  "config.idleSleepMinutes": "Minutos tras los cuales una pestaña en reposo suelta su proceso de Claude Code; el siguiente mensaje lo vuelve a iniciar en la misma conversación. 0 conserva todos los procesos."
 }

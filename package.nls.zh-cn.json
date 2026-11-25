@@ -9,5 +9,13 @@
   "command.newTab": "Codeside: 新建标签页",
   "command.closeTab": "Codeside: 关闭标签页",
   "command.reopenTab": "Codeside: 重新打开已关闭的标签页",
-  "command.queue": "Codeside: 将消息加入队列"
+  "command.queue": "Codeside: 将消息加入队列",
+  "config.claudePath": "claude 可执行文件的路径。留空则使用 PATH 中的那个。",
+  "config.dockSide": "Codeside 面板所在的位置，用于在编辑器一侧绘制边缘。VSCode 不会告诉视图它被移到了哪里。",
+  "config.dockSide.auto": "主侧边栏所在的一侧 (workbench.sideBar.location)。",
+  "config.dockSide.left": "面板位于编辑器左侧。",
+  "config.dockSide.right": "面板位于编辑器右侧（例如辅助侧边栏）。",
+  "config.dockSide.bottom": "面板位于编辑器下方（底部面板）。",
+  "config.statusBar": "在状态栏中显示 Codeside 标签页在做什么：等待有人回应、用量上限、正在进行的工作。",
+  "config.idleSleepMinutes": "标签页闲置多少分钟后释放其 Claude Code 进程；下一条消息会在同一对话中重新启动它。0 表示保留所有进程。"
 }

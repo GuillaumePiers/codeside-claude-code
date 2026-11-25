@@ -38,12 +38,22 @@ const PROJECT_KEY = 'codeside.project'
 const OLD_SETTINGS_KEY = 'ccPanel.settings'
 const OLD_TABS_KEY = 'ccPanel.tabs'
 
+/**
+ * A file's path as the agent reads it: from the project (the first workspace folder, where claude runs), or in
+ * full for a file of another folder of the workspace or outside it.
+ */
+const projectPath = (uri: vscode.Uri): string => {
+  const root = vscode.workspace.workspaceFolders?.[0]?.uri
+  const folder = vscode.workspace.getWorkspaceFolder(uri)?.uri
+  return root && folder?.toString() === root.toString() ? vscode.workspace.asRelativePath(uri, false) : uri.fsPath
+}
+
 /** The open file and selection, as the agent will be told about them; undefined for a file it cannot read. */
 const editorSnapshot = (): EditorSnapshot | undefined => {
   const editor = vscode.window.activeTextEditor
   if (!editor || editor.document.uri.scheme !== 'file') return undefined
   const document = editor.document
-  const path = vscode.workspace.asRelativePath(document.uri, false)
+  const path = projectPath(document.uri)
   const name = document.uri.path.split('/').pop() ?? path
   const selection = editor.selection
   if (selection.isEmpty) return { path, name }
@@ -273,7 +283,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     // Show the panel first, so the page is there to take the chip.
     await vscode.commands.executeCommand(`${PanelViewProvider.viewId}.focus`)
     this.hub?.sendSelection({
-      path: vscode.workspace.asRelativePath(editor.document.uri, false),
+      path: projectPath(editor.document.uri),
       startLine: selection.start.line + 1,
       startColumn: selection.start.character + 1,
       endLine: endLine + 1,

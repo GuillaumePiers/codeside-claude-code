@@ -1,0 +1,186 @@
+import { carryOnLanguage } from './CarryOns'
+
+/** What the extension says in VSCode's own notifications, in the panel's language: the page never shows these. */
+export interface Notices {
+  diffMoved: (name: string) => string
+  diffGone: (name: string) => string
+  diffUnreadable: (name: string) => string
+  pictureSaved: (file: string, folder: string) => string
+  queueTitle: string
+  scheduleTitle: string
+  runFinished: string
+  runStopped: string
+  runFailed: string
+  queueHeld: (name: string) => string
+  queueHeldPrevious: string
+  queueNotStarted: (name: string) => string
+  scheduleBusy: (name: string) => string
+  scheduleRefused: (name: string, why: string) => string
+}
+
+const WORDS: Record<string, Notices> = {
+  en: {
+    diffMoved: (name) => `${name} no longer holds this turn's lines: opened as it is now`,
+    diffGone: (name) => `${name} is gone`,
+    diffUnreadable: (name) => `${name} could not be read`,
+    pictureSaved: (file, folder) => `Saved ${file} in ${folder}`,
+    queueTitle: 'Scenario queue',
+    scheduleTitle: 'Scheduled scenario',
+    runFinished: 'finished',
+    runStopped: 'stopped',
+    runFailed: 'stopped on a failure',
+    queueHeld: (name) => `Stopped: ${name} did not finish. Nothing after it will start.`,
+    queueHeldPrevious: 'Stopped: the run before did not finish. Nothing after it will start.',
+    queueNotStarted: (name) => `Stopped: ${name} would not start. It is still first in line.`,
+    scheduleBusy: (name) => `${name} did not start: its previous scheduled run is still going.`,
+    scheduleRefused: (name, why) => `${name} did not start (${why}).`,
+  },
+  fr: {
+    diffMoved: (name) => `${name} ne contient plus les lignes de ce tour : ouvert tel qu'il est`,
+    diffGone: (name) => `${name} n'existe plus`,
+    diffUnreadable: (name) => `${name} n'a pas pu être lu`,
+    pictureSaved: (file, folder) => `${file} enregistré dans ${folder}`,
+    queueTitle: 'File de scénarios',
+    scheduleTitle: 'Scénario planifié',
+    runFinished: 'terminé',
+    runStopped: 'arrêté',
+    runFailed: 'arrêté sur un échec',
+    queueHeld: (name) => `Arrêtée : ${name} n'a pas abouti. Rien de ce qui suit ne partira.`,
+    queueHeldPrevious: "Arrêtée : le déroulement précédent n'a pas abouti. Rien de ce qui suit ne partira.",
+    queueNotStarted: (name) => `Arrêtée : ${name} n'a pas pu démarrer. Il reste en tête de file.`,
+    scheduleBusy: (name) => `${name} n'a pas démarré : son précédent déroulement planifié tourne encore.`,
+    scheduleRefused: (name, why) => `${name} n'a pas démarré (${why}).`,
+  },
+  de: {
+    diffMoved: (name) => `${name} enthält die Zeilen dieses Durchgangs nicht mehr: so geöffnet, wie die Datei jetzt ist`,
+    diffGone: (name) => `${name} existiert nicht mehr`,
+    diffUnreadable: (name) => `${name} konnte nicht gelesen werden`,
+    pictureSaved: (file, folder) => `${file} in ${folder} gespeichert`,
+    queueTitle: 'Szenario-Warteschlange',
+    scheduleTitle: 'Geplantes Szenario',
+    runFinished: 'fertig',
+    runStopped: 'gestoppt',
+    runFailed: 'nach einem Fehler gestoppt',
+    queueHeld: (name) => `Angehalten: ${name} wurde nicht fertig. Nichts danach startet.`,
+    queueHeldPrevious: 'Angehalten: der Lauf davor wurde nicht fertig. Nichts danach startet.',
+    queueNotStarted: (name) => `Angehalten: ${name} ließ sich nicht starten. Es steht weiter vorne in der Reihe.`,
+    scheduleBusy: (name) => `${name} ist nicht gestartet: der vorige geplante Lauf läuft noch.`,
+    scheduleRefused: (name, why) => `${name} ist nicht gestartet (${why}).`,
+  },
+  es: {
+    diffMoved: (name) => `${name} ya no contiene las líneas de este turno: se abrió tal como está`,
+    diffGone: (name) => `${name} ya no existe`,
+    diffUnreadable: (name) => `No se pudo leer ${name}`,
+    pictureSaved: (file, folder) => `${file} guardado en ${folder}`,
+    queueTitle: 'Cola de escenarios',
+    scheduleTitle: 'Escenario programado',
+    runFinished: 'terminado',
+    runStopped: 'detenido',
+    runFailed: 'detenido por un fallo',
+    queueHeld: (name) => `Detenida: ${name} no terminó. No arrancará nada de lo que viene después.`,
+    queueHeldPrevious: 'Detenida: la ejecución anterior no terminó. No arrancará nada de lo que viene después.',
+    queueNotStarted: (name) => `Detenida: ${name} no pudo arrancar. Sigue primero en la cola.`,
+    scheduleBusy: (name) => `${name} no arrancó: su ejecución programada anterior sigue en marcha.`,
+    scheduleRefused: (name, why) => `${name} no arrancó (${why}).`,
+  },
+  'pt-BR': {
+    diffMoved: (name) => `${name} não contém mais as linhas deste turno: aberto como está agora`,
+    diffGone: (name) => `${name} não existe mais`,
+    diffUnreadable: (name) => `Não foi possível ler ${name}`,
+    pictureSaved: (file, folder) => `${file} salvo em ${folder}`,
+    queueTitle: 'Fila de cenários',
+    scheduleTitle: 'Cenário agendado',
+    runFinished: 'concluído',
+    runStopped: 'parado',
+    runFailed: 'parado por uma falha',
+    queueHeld: (name) => `Parada: ${name} não terminou. Nada depois dele vai começar.`,
+    queueHeldPrevious: 'Parada: a execução anterior não terminou. Nada depois dela vai começar.',
+    queueNotStarted: (name) => `Parada: ${name} não conseguiu começar. Continua em primeiro na fila.`,
+    scheduleBusy: (name) => `${name} não começou: a execução agendada anterior ainda está rodando.`,
+    scheduleRefused: (name, why) => `${name} não começou (${why}).`,
+  },
+  ru: {
+    diffMoved: (name) => `В ${name} больше нет строк этого хода: открыт как есть`,
+    diffGone: (name) => `${name} больше нет`,
+    diffUnreadable: (name) => `Не удалось прочитать ${name}`,
+    pictureSaved: (file, folder) => `${file} сохранён в ${folder}`,
+    queueTitle: 'Очередь сценариев',
+    scheduleTitle: 'Запланированный сценарий',
+    runFinished: 'завершён',
+    runStopped: 'остановлен',
+    runFailed: 'остановлен из-за сбоя',
+    queueHeld: (name) => `Остановлена: ${name} не завершился. Ничего после него не запустится.`,
+    queueHeldPrevious: 'Остановлена: предыдущий прогон не завершился. Ничего после него не запустится.',
+    queueNotStarted: (name) => `Остановлена: ${name} не удалось запустить. Он по-прежнему первый в очереди.`,
+    scheduleBusy: (name) => `${name} не запустился: предыдущий запланированный прогон ещё идёт.`,
+    scheduleRefused: (name, why) => `${name} не запустился (${why}).`,
+  },
+  uk: {
+    diffMoved: (name) => `У ${name} більше немає рядків цього ходу: відкрито як є`,
+    diffGone: (name) => `${name} більше немає`,
+    diffUnreadable: (name) => `Не вдалося прочитати ${name}`,
+    pictureSaved: (file, folder) => `${file} збережено в ${folder}`,
+    queueTitle: 'Черга сценаріїв',
+    scheduleTitle: 'Запланований сценарій',
+    runFinished: 'завершено',
+    runStopped: 'зупинено',
+    runFailed: 'зупинено через збій',
+    queueHeld: (name) => `Зупинено: ${name} не завершився. Нічого після нього не запуститься.`,
+    queueHeldPrevious: 'Зупинено: попередній прогін не завершився. Нічого після нього не запуститься.',
+    queueNotStarted: (name) => `Зупинено: ${name} не вдалося запустити. Він і далі перший у черзі.`,
+    scheduleBusy: (name) => `${name} не запустився: попередній запланований прогін ще триває.`,
+    scheduleRefused: (name, why) => `${name} не запустився (${why}).`,
+  },
+  ja: {
+    diffMoved: (name) => `${name} にはこのターンの行がもうありません: 現在の状態で開きました`,
+    diffGone: (name) => `${name} はもうありません`,
+    diffUnreadable: (name) => `${name} を読み込めませんでした`,
+    pictureSaved: (file, folder) => `${file} を ${folder} に保存しました`,
+    queueTitle: 'シナリオのキュー',
+    scheduleTitle: '予定されたシナリオ',
+    runFinished: '完了',
+    runStopped: '停止',
+    runFailed: '失敗で停止',
+    queueHeld: (name) => `停止: ${name} が完了しませんでした。この後のものは開始されません。`,
+    queueHeldPrevious: '停止: 前の実行が完了しませんでした。この後のものは開始されません。',
+    queueNotStarted: (name) => `停止: ${name} を開始できませんでした。キューの先頭に残っています。`,
+    scheduleBusy: (name) => `${name} は開始されませんでした: 前回の予定実行がまだ続いています。`,
+    scheduleRefused: (name, why) => `${name} は開始されませんでした (${why})。`,
+  },
+  ko: {
+    diffMoved: (name) => `${name}에 이 턴의 줄이 더 이상 없습니다: 현재 상태로 열었습니다`,
+    diffGone: (name) => `${name}이(가) 더 이상 없습니다`,
+    diffUnreadable: (name) => `${name}을(를) 읽지 못했습니다`,
+    pictureSaved: (file, folder) => `${file}을(를) ${folder}에 저장했습니다`,
+    queueTitle: '시나리오 대기열',
+    scheduleTitle: '예약된 시나리오',
+    runFinished: '완료',
+    runStopped: '중지됨',
+    runFailed: '실패로 중지됨',
+    queueHeld: (name) => `멈춤: ${name}이(가) 끝나지 않았습니다. 그 뒤의 것은 시작되지 않습니다.`,
+    queueHeldPrevious: '멈춤: 앞의 실행이 끝나지 않았습니다. 그 뒤의 것은 시작되지 않습니다.',
+    queueNotStarted: (name) => `멈춤: ${name}을(를) 시작하지 못했습니다. 여전히 대기열 맨 앞에 있습니다.`,
+    scheduleBusy: (name) => `${name}이(가) 시작되지 않았습니다: 이전 예약 실행이 아직 진행 중입니다.`,
+    scheduleRefused: (name, why) => `${name}이(가) 시작되지 않았습니다 (${why}).`,
+  },
+  'zh-Hans': {
+    diffMoved: (name) => `${name} 已不再包含这一轮的行：按当前内容打开`,
+    diffGone: (name) => `${name} 已不存在`,
+    diffUnreadable: (name) => `无法读取 ${name}`,
+    pictureSaved: (file, folder) => `已将 ${file} 保存到 ${folder}`,
+    queueTitle: '场景队列',
+    scheduleTitle: '计划的场景',
+    runFinished: '已完成',
+    runStopped: '已停止',
+    runFailed: '因失败而停止',
+    queueHeld: (name) => `已停止：${name} 没有完成。之后的都不会启动。`,
+    queueHeldPrevious: '已停止：前一次运行没有完成。之后的都不会启动。',
+    queueNotStarted: (name) => `已停止：${name} 无法启动。它仍排在队首。`,
+    scheduleBusy: (name) => `${name} 没有启动：上一次计划运行仍在进行。`,
+    scheduleRefused: (name, why) => `${name} 没有启动（${why}）。`,
+  },
+}
+
+export const notices = (language: string): Notices => WORDS[carryOnLanguage(language)] ?? WORDS.en
+
+export const NOTICE_LANGUAGES = Object.keys(WORDS)

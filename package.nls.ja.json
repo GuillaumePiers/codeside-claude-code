@@ -9,5 +9,13 @@
   "command.newTab": "Codeside: 新しいタブ",
   "command.closeTab": "Codeside: タブを閉じる",
   "command.reopenTab": "Codeside: 閉じたタブを開き直す",
-  "command.queue": "Codeside: メッセージをキューに入れる"
+  "command.queue": "Codeside: メッセージをキューに入れる",
+  "config.claudePath": "claude 実行ファイルのパス。空のままにすると PATH 上のものを使います。",
+  "config.dockSide": "Codeside パネルの位置。エディター側に境界線を描くために使います。VSCode はビューに移動先を知らせません。",
+  "config.dockSide.auto": "プライマリ サイド バーの側 (workbench.sideBar.location)。",
+  "config.dockSide.left": "パネルはエディターの左にあります。",
+  "config.dockSide.right": "パネルはエディターの右にあります (たとえばセカンダリ サイド バー)。",
+  "config.dockSide.bottom": "パネルはエディターの下にあります (下部パネル)。",
+  "config.statusBar": "Codeside のタブが何をしているかをステータス バーに表示します: 応答待ち、利用上限、作業中。",
+  "config.idleSleepMinutes": "放置されたタブが Claude Code のプロセスを手放すまでの分数。次のメッセージで同じ会話のまま再起動します。0 ならすべてのプロセスを残します。"
 }

@@ -5,6 +5,7 @@ import s from './sideMenu.module.css'
 import { useT } from '../i18n'
 import type { Dict } from '../i18n/en'
 import { useFieldHistory } from '../hooks/useFieldHistory'
+import { shellWordsOf } from '../shellWords'
 
 interface McpProps {
   /** null means the list has not arrived yet: it loads by itself, long before the screen is opened. */
@@ -116,7 +117,7 @@ export const Mcp = ({
     <div className={s.screen}>
       {message ? (
         <div className={message.ok ? `${s.message} ${s.messageOk}` : `${s.message} ${s.messageBad}`}>
-          {message.text}
+          {shellWordsOf(t, message.text)}
         </div>
       ) : null}
 

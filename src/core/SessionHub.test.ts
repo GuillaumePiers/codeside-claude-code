@@ -449,7 +449,7 @@ describe('SessionHub', () => {
         JSON.stringify({ version: 1, current: 'acc1', defaultEmail: '', defaultPlan: '', defaultAlias: '', accounts: [{ id: 'acc1', storeDir: missing, email: 'x@y.z', orgUuid: 'o', plan: 'pro', alias: '', addedAt: 1 }] }),
       )
       hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
-      expect(await waitFor(() => find('error', (m) => m.sessionId === 't1'))).toMatchObject({ message: expect.stringContaining('cannot be reached') as string })
+      expect(await waitFor(() => find('error', (m) => m.sessionId === 't1'))).toMatchObject({ message: 'CODESIDE|newTabAccountUnreachable' })
       expect(find('agent')).toBeUndefined()
     })
   })
@@ -757,6 +757,23 @@ describe('SessionHub', () => {
     expect((reply.event as { message: { content: { text: string }[] } }).message.content[0].text).toBe('permission: deny (The user declined.)')
   })
 
+  it('remembers only what the CLI offered, and offers no "always" when it offered nothing or forbids it', async () => {
+    const replyTo = async (text: string, sessionId: string): Promise<string> => {
+      hub!.handle({ type: 'prompt', sessionId, id: `p-${sessionId}`, text })
+      await waitFor(() => find('permission', (m) => m.sessionId === sessionId))
+      hub!.handle({ type: 'permissionDecision', id: 'perm-1', decision: 'always' })
+      const reply = await waitFor(() => find('agent', (m) => m.sessionId === sessionId && (m.event as Message).type === 'assistant'))
+      return (reply.event as { message: { content: { text: string }[] } }).message.content[0].text
+    }
+    make()
+    expect(await replyTo('ask permission', 't1')).toBe('permission: allow remembered')
+    expect(find('permission', (m) => m.sessionId === 't1')).not.toHaveProperty('rememberable')
+    expect(await replyTo('ask permission unrememberable', 't2')).toBe('permission: allow')
+    expect(find('permission', (m) => m.sessionId === 't2')).toMatchObject({ rememberable: false })
+    expect(await replyTo('ask permission nothing to remember', 't3')).toBe('permission: allow')
+    expect(find('permission', (m) => m.sessionId === 't3')).toMatchObject({ rememberable: false })
+  })
+
   it('tells the status bar what the tabs do, and puts a tab on screen from it', async () => {
     const said: (StatusSummary | undefined)[] = []
     make({ editor: { ...editorStub(), statusSummary: (summary) => said.push(summary) } })
@@ -798,6 +815,23 @@ describe('SessionHub', () => {
     fs.writeFileSync(outside, '')
     hub!.addPaths([outside])
     expect(all('picked')).toEqual([{ type: 'picked', kind: 'file', value: outside }])
+  })
+
+  it('starts nothing for a message whose tab was closed before it reached the process', async () => {
+    const argsFile = path.join(home, 'args.jsonl')
+    process.env.FAKE_CLAUDE_ARGS = argsFile
+    try {
+      const saveAll = () => new Promise<void>((resolve) => setTimeout(resolve, 100))
+      make({ editor: { ...editorStub(), saveAll } })
+      hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      hub!.handle({ type: 'closeSession', sessionId: 't1' })
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      const launches = fs.existsSync(argsFile) ? fs.readFileSync(argsFile, 'utf8').split('\n').filter((line) => line.includes('--print')) : []
+      expect(launches).toEqual([])
+      expect(find('error')).toBeUndefined()
+    } finally {
+      delete process.env.FAKE_CLAUDE_ARGS
+    }
   })
 
   it('hands two messages sent in a row to the process in the order they were sent', async () => {
@@ -930,7 +964,8 @@ describe('SessionHub', () => {
     const git = (...args: string[]) => execFileSync('git', args, { cwd: project, stdio: 'ignore' })
     git('init', '-q')
     fs.writeFileSync(path.join(project, '.gitignore'), '*\n')
-    make({ editor: editorStub() }).handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'BASH-WRITE out/a.txt hello' })
+    const trash = (files: string[]) => Promise.resolve(files.forEach((file) => fs.rmSync(file, { recursive: true, force: true })))
+    make({ editor: { ...editorStub(), trash } }).handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'BASH-WRITE out/a.txt hello' })
     await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
     const turn = String(find('promptEcho')!.uuid)
     expect(find('agent', (m) => (m.event as Message).type === 'files_settled')).toBeUndefined()
@@ -955,9 +990,17 @@ describe('SessionHub', () => {
     expect(replayed.map((event) => event.type)).toEqual(['user', 'assistant', 'user', 'assistant', 'files_settled'])
     expect(replayed.at(-1)).toMatchObject({ turn: second, files: [{ path: path.join(project, 'out', 'b.txt'), created: true }] })
 
+    const footprints = path.join(home, 'codeside', 'footprints')
+    const kept = () => fs.readdirSync(footprints).flatMap((dir) => fs.readdirSync(path.join(footprints, dir)))
+    // A fork carries its source's messages under the same uuids: deleting the source keeps what the fork holds.
+    writeJsonl(path.join(path.dirname(transcript), 'fork.jsonl'), [{ type: 'user', uuid: second, message: { role: 'user', content: 'second' } }])
     hub!.handle({ type: 'closeSession', sessionId: 't2' })
     hub!.handle({ type: 'deleteConversation', id: 'played' })
-    await waitFor(() => (fs.existsSync(path.join(home, 'codeside', 'footprints')) && fs.readdirSync(path.join(home, 'codeside', 'footprints')).every((dir) => fs.readdirSync(path.join(home, 'codeside', 'footprints', dir)).length === 0) ? true : undefined))
+    await waitFor(() => find('historyDeleted', (m) => m.id === 'played'))
+    expect(kept()).toEqual([`${second}.json`])
+
+    hub!.handle({ type: 'deleteConversation', id: 'fork' })
+    await waitFor(() => (kept().length === 0 ? true : undefined))
   })
 
   it('refuses a control request it does not know rather than leave the CLI waiting', async () => {
@@ -1016,7 +1059,7 @@ describe('SessionHub', () => {
     expect(find('replayFinished')).toEqual({ type: 'replayFinished', sessionId: 't1' })
 
     hub!.handle({ type: 'resumeSession', sessionId: 't2', conversationId: 'gone' })
-    expect(find('error', (m) => m.sessionId === 't2')).toMatchObject({ message: 'This conversation is no longer on disk.' })
+    expect(find('error', (m) => m.sessionId === 't2')).toMatchObject({ message: 'CODESIDE|conversationGone' })
   })
 
   it('refuses to trash a conversation a tab holds', async () => {
@@ -1517,7 +1560,7 @@ describe('SessionHub', () => {
   it('reconnects and signs in to a server, and edits the list through the CLI', async () => {
     const opened: string[] = []
     make({ editor: { ...editorStub(), openExternal: (url: string) => opened.push(url) } }).handle({ type: 'mcpReconnect', sessionId: 't1', name: 'files' })
-    expect(await waitFor(() => find('mcpActionResult'))).toEqual({ type: 'mcpActionResult', ok: true, message: 'Reconnecting files…' })
+    expect(await waitFor(() => find('mcpActionResult'))).toEqual({ type: 'mcpActionResult', ok: true, message: 'CODESIDE|mcpReconnecting|files' })
     hub!.handle({ type: 'mcpAuthenticate', sessionId: 't1', name: 'docs' })
     await waitFor(() => (opened.length ? true : undefined))
     expect(opened).toEqual(['https://docs.example/oauth'])
@@ -1551,12 +1594,12 @@ describe('SessionHub', () => {
     hub!.handle({ type: 'improvePrompt', sessionId: 't1', id: 'i1', draft: 'make it work', attachments: [] })
     expect(await waitFor(() => find('promptImproved'))).toEqual({ type: 'promptImproved', sessionId: 't1', id: 'i1', text: 'Improved: make it work (bare)' })
     hub!.handle({ type: 'improvePrompt', sessionId: 't1', id: 'i2', draft: '  ', attachments: [] })
-    expect(await waitFor(() => find('promptImproved', (m) => m.id === 'i2'))).toMatchObject({ error: 'There is nothing in the field to rewrite.' })
+    expect(await waitFor(() => find('promptImproved', (m) => m.id === 'i2'))).toMatchObject({ error: 'CODESIDE|improveEmpty' })
 
     hub!.handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
     await waitFor(() => find('conversation'))
     hub!.handle({ type: 'stopTask', sessionId: 't1', taskId: 'gone' })
-    expect(await waitFor(() => find('error'))).toEqual({ type: 'error', sessionId: 't1', message: "Couldn't stop the task: not there" })
+    expect(await waitFor(() => find('error'))).toEqual({ type: 'error', sessionId: 't1', message: 'CODESIDE|stopTaskFailed|not there' })
 
     const run = path.join(home, 'projects', slugFor(project), 'fake-session-1', 'subagents', 'workflows', 'run-1')
     writeJsonl(path.join(run, 'agent-a7.jsonl'), [{ type: 'user', message: { content: 'errand' } }])

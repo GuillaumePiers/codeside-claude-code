@@ -382,8 +382,8 @@ const ACCOUNTS_REFRESH_MS = 20_000
 const ACTIVITY_REPORT_MS = 30_000
 
 /** "27/50" - the achievements earned, for the menu's row. */
-const achievementsCount = (data: StatisticsData): string => {
-  const summary = summarize(dressAll(data.achievements))
+const achievementsCount = (data: StatisticsData, words: Dict['stats']): string => {
+  const summary = summarize(dressAll(data.achievements, words))
   return `${summary.earned}/${summary.total}`
 }
 
@@ -5696,7 +5696,7 @@ export const App = () => {
    * Above the login gate rather than beside its own use further down: everything before that gate runs on
    * every render, and a hook after it would not (see the rules of hooks).
    */
-  const achievementsEarned = useMemo(() => (statistics ? achievementsCount(statistics) : ''), [statistics])
+  const achievementsEarned = useMemo(() => (statistics ? achievementsCount(statistics, t.stats) : ''), [statistics, t])
 
   /**
    * Have a model write a scenario out of a sentence (see ScenarioAuthor on the IDE's side).

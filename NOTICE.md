@@ -12,7 +12,9 @@ whose copyright and license notices are kept unchanged. The interface in
 - `webview/src/vscodeHost.ts` (new): connects the interface to a VSCode webview, plays alert sounds
   (Web Audio, unlocked by the first press or key in the panel),
   marks the page's clipboard as native and scales the page from the panel's text size (CSS `zoom`, where
-  the JetBrains shell used its browser's zoom).
+  the JetBrains shell used its browser's zoom). Under that zoom it gives the page CSS pixels where the
+  browser answers in screen pixels (rectangles, pointer positions, window size, points looked up, `@media`
+  lengths and `matchMedia`), as a browser's zoom would.
 - `webview/public/sounds/` (added): the alert sounds, served with the page.
 - `webview/src/bridge.ts`: loads the file above; declares the native-clipboard mark.
 - `webview/src/clipboard.ts`: the Linux clipboard bridge stays off where the host marks its clipboard as
@@ -23,9 +25,12 @@ whose copyright and license notices are kept unchanged. The interface in
   screens not ported yet (remote access, voice input, usage statistics) hidden.
 - `webview/src/components/thanksLinks.ts`, `Thanks.tsx`, `Feedback.tsx` and their tests: the original
   author's GitHub, review and tip pages removed; the feedback screen leads to Codeside's GitLab issues.
-- `webview/src/i18n/*.ts`, `webview/src/stats/poster.ts`: product name and share text; feedback and
-  thanks texts without the author's pages; the menu footer keeps the credit "based on Amazing Claude Code
-  GUI by Maksim Zolotoi".
+- `webview/src/i18n/*.ts`, `webview/src/stats/poster.ts` and its test: product name, share text and the name
+  of the saved pictures; feedback and thanks texts without the author's pages; the menu footer keeps the
+  credit "based on Amazing Claude Code GUI by Maksim Zolotoi".
+- `webview/src/components/VoiceInput.tsx`: the voice input link says `utm_source=codeside`.
+- `webview/src/harness/scenarios/system.ts`, `webview/src/harness/player.ts`, `webview/src/scenarios/runs.test.ts`:
+  sample project names, paths and links no longer carry the original product name.
 - `webview/src/feed/pictureFormats.test.ts`, `webview/src/mobile/projects.test.ts`,
   `webview/src/stats/catalogue.test.ts`: tests that compared the interface with the original Kotlin
   sources removed, since those sources are not part of this project.
@@ -37,6 +42,16 @@ whose copyright and license notices are kept unchanged. The interface in
   tab on screen (the problems VSCode reports, from "Fix with Codeside").
 - `webview/src/feed/usage.ts` and its test: the usage rings tolerate 10 points ahead of the even pace before
   changing colour, so a little use at the start of a window stays green.
+- `webview/src/components/composerDom.ts`, `Composer.tsx`, `Header.tsx`, `webview/src/i18n/*.ts`: the hint
+  on a folded paste's pencil and the label of a tab's close button, left in English, are translated.
+- `webview/src/shellWords.ts` (added) and its test, `webview/src/components/items/Rows.tsx`, `Mcp.tsx`,
+  `Plugins.tsx`, `Search.tsx`, `scenarios/NewScenarioForm.tsx`, `webview/src/feed/improve.ts`,
+  `webview/src/i18n/*.ts`: the errors and outcomes the extension sends as codes (`CODESIDE|<code>|<argument>`)
+  are worded in the panel's language, the prompt improver's and a refused model switch included.
+- `webview/src/stats/catalogue.ts`, `achievements.ts`, `compute.ts`, `format.ts`, `poster.ts` and their tests,
+  `webview/src/components/stats/*.tsx`, `webview/src/App.tsx`, `webview/src/i18n/*.ts`: the statistics tab and
+  its achievements, in English only in the original, are translated (words in `stats` of the dictionaries,
+  dates and weekdays by the browser in the panel's language).
 
 The VSCode extension in `src/` is new code replacing the original Kotlin
 JetBrains shell.

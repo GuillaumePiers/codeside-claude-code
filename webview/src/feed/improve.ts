@@ -1,6 +1,7 @@
 import type { Dict } from '../i18n/en'
 import { chipLabel } from './reference'
 import type { Chip, UserToken } from './types'
+import { shellWordsOf } from '../shellWords'
 
 /**
  * Handing the input field to a rewriter and taking it back.
@@ -210,7 +211,7 @@ export const improveNote = (t: Dict, note: ImproveNote): string => {
     case 'changed':
       return t.composer.improveChanged
     default:
-      return note.text
+      return shellWordsOf(t, note.text)
   }
 }
 

@@ -697,8 +697,18 @@ export const chipNodeIn = (root: HTMLElement, chip: Chip): HTMLElement => {
     // There is something to expand back only for a paste: behind the other chips' captions stands a path
     // or bytes rather than text that was typed by hand.
     chip.kind === 'paste' ? () => onChipExpanded(root, node, chip.text ?? '') : undefined,
+    root.dataset.expandHint ?? '',
   )
   return node
+}
+
+/**
+ * The hint on every pencil already in the field, after the panel's language changed. The field carries the
+ * words in `data-expand-hint` (see Composer) for the chips made after this.
+ */
+export const retitleExpandButtons = (root: HTMLElement, hint: string) => {
+  if (!s.tokenExpand) return
+  for (const button of Array.from(root.getElementsByClassName(s.tokenExpand))) (button as HTMLElement).title = hint
 }
 
 /** Rebuilds the DOM from tokens, from scratch - for programmatic edits only, not for typing. */
@@ -1077,7 +1087,7 @@ export const relabelChips = (root: HTMLElement, base: number): boolean => {
  * contents of a contentEditable with a browser that edits the DOM itself on every typed character - these
  * nodes React must never see.
  */
-const renderChipNode = (chip: Chip, onRemove: () => void, onExpand?: () => void): HTMLElement => {
+const renderChipNode = (chip: Chip, onRemove: () => void, onExpand?: () => void, expandHint = ''): HTMLElement => {
   const node = document.createElement('span')
   node.className = s.token ?? ''
   node.contentEditable = 'false'
@@ -1110,7 +1120,7 @@ const renderChipNode = (chip: Chip, onRemove: () => void, onExpand?: () => void)
       '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.6" ' +
       'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
       '<path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>'
-    expand.title = 'Insert as plain text'
+    expand.title = expandHint
     expand.addEventListener('click', (event) => {
       event.stopPropagation()
       onExpand()

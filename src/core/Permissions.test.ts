@@ -87,16 +87,18 @@ describe('allow and deny', () => {
 })
 
 describe('rememberRules', () => {
-  it("prefers the CLI's own addRules suggestions", () => {
-    const parsed = parsePermission(
-      request({ permission_suggestions: [{ type: 'setMode', mode: 'x' }, { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'ls:*' }] }] }),
-    )!
-    expect(rememberRules(parsed)).toEqual([{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'ls:*' }] }])
+  const offered = [
+    { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
+    { type: 'addDirectories', directories: ['/elsewhere'], destination: 'session' },
+    { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'ls:*' }], behavior: 'allow', destination: 'localSettings' },
+  ]
+
+  it("keeps every change the CLI offered, as it offered them, and nothing that is not one", () => {
+    expect(rememberRules(parsePermission(request({ permission_suggestions: [...offered, null, 'x', {}] }))!)).toEqual(offered)
   })
 
-  it('falls back to the whole tool in the local settings', () => {
-    expect(rememberRules(parsePermission(request())!)).toEqual([
-      { type: 'addRules', rules: [{ toolName: 'Bash' }], behavior: 'allow', destination: 'localSettings' },
-    ])
+  it('keeps nothing when the CLI offered nothing or forbids remembering - never the whole tool', () => {
+    expect(rememberRules(parsePermission(request())!)).toEqual([])
+    expect(rememberRules(parsePermission(request({ permission_suggestions: offered, suppress_always_allow_rule: true }))!)).toEqual([])
   })
 })

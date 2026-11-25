@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useLocale, useT, type Dict } from '../../i18n'
 import type { StatisticsData } from '../../protocol'
-import { HEAT_WEEKS, heatMap } from '../../stats/compute'
-import { shortDate, tokenAmount } from '../../stats/format'
+import { HEAT_WEEKS, heatMap, type WorkPattern } from '../../stats/compute'
+import { clock, shortDate, tokenAmount, weekdayName } from '../../stats/format'
 import s from './stats.module.css'
 
 /**
@@ -22,13 +23,15 @@ interface HeatmapProps {
   data: StatisticsData
 }
 
-const DAY_LABELS = ['Mon', '', 'Wed', '', 'Fri', '', 'Sun']
+const DAY_LABELS = [0, null, 2, null, 4, null, 6]
 
 /** The cell and the gap between cells as .heatGrid draws them - the column count is figured from both. */
 const CELL_PX = 14
 const GAP_PX = 4
 
 export const Heatmap = ({ data }: HeatmapProps) => {
+  const t = useT()
+  const locale = useLocale()
   const scroll = useRef<HTMLDivElement | null>(null)
   const [weeks, setWeeks] = useState(HEAT_WEEKS)
 
@@ -55,8 +58,8 @@ export const Heatmap = ({ data }: HeatmapProps) => {
     <>
       <div className={s.heat}>
         <div className={s.heatDays}>
-          {DAY_LABELS.map((label, index) => (
-            <span key={index}>{label}</span>
+          {DAY_LABELS.map((day, index) => (
+            <span key={index}>{day === null ? '' : weekdayName(day, locale)}</span>
           ))}
         </div>
         <div className={s.heatScroll} ref={scroll}>
@@ -71,8 +74,8 @@ export const Heatmap = ({ data }: HeatmapProps) => {
                     cell.ahead
                       ? undefined
                       : cell.tokens === 0
-                        ? `${shortDate(cell.date)} · nothing that day`
-                        : `${shortDate(cell.date)} · ${tokenAmount(cell.tokens)} tokens`
+                        ? t.stats.heatNothing(shortDate(cell.date, locale))
+                        : t.stats.heatTokens(shortDate(cell.date, locale), tokenAmount(cell.tokens))
                   }
                 />
               )),
@@ -80,7 +83,17 @@ export const Heatmap = ({ data }: HeatmapProps) => {
           </div>
         </div>
       </div>
-      <span className={s.sentence}>{heat.sentence}</span>
+      <span className={s.sentence}>{workWords(t, locale, heat.pattern)}</span>
     </>
   )
+}
+
+/** "Most of your work lands Tue–Thu, between 10:00 and 13:00." */
+const workWords = (t: Dict, locale: string, pattern: WorkPattern | null): string => {
+  if (!pattern) return t.stats.workEmpty
+  const days =
+    pattern.fromDay === pattern.toDay
+      ? weekdayName(pattern.fromDay, locale)
+      : `${weekdayName(pattern.fromDay, locale)}–${weekdayName(pattern.toDay, locale)}`
+  return t.stats.workLands(days, clock(pattern.fromHour), clock(pattern.toHour))
 }

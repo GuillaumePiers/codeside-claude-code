@@ -31,8 +31,8 @@ const SCALE = 2
 const CANVAS_LIMIT = 12_000
 
 export interface PosterOptions {
-  /** "WebStorm", "IntelliJ IDEA" - the IDE the figures were counted in. */
-  ide: string
+  /** "plugin for VS Code" - the line beside the mark, in the panel's language, the IDE named in it. */
+  byline: string
   /** The plugin's own version, as the IDE reported it at startup. */
   version: string
   /** Today by the IDE's calendar, for the line under the mark. */
@@ -53,8 +53,8 @@ export interface PosterOptions {
   heading?: string
 }
 
-/** "amazing-claude-code-statistics-2026-08-26.png" - what the file is called once it is saved. */
-export const posterName = (screen: string, date: string): string => `amazing-claude-code-${screen}-${date}.png`
+/** "codeside-statistics-2026-08-26.png" - what the file is called once it is saved. */
+export const posterName = (screen: string, date: string): string => `codeside-${screen}-${date}.png`
 
 /**
  * Every rule the page is painted with, as one stylesheet.
@@ -174,7 +174,7 @@ const header = (options: PosterOptions): HTMLElement => {
   mark.innerHTML =
     `<span style="display:flex">${LOGO}</span>` +
     '<span style="color:var(--acc-fg);font-weight:600;letter-spacing:0.02em">Codeside</span>' +
-    `<span style="color:var(--acc-fg-ghost)">plugin for ${options.ide || 'JetBrains IDEs'}</span>`
+    `<span style="color:var(--acc-fg-ghost)">${options.byline}</span>`
 
   const line = document.createElement('div')
   line.setAttribute(
@@ -214,7 +214,7 @@ const signature = (options: PosterOptions): HTMLElement => {
     `<span style="display:flex">${LOGO}</span>` +
     '<span style="color:var(--acc-fg);font-weight:600;letter-spacing:0.02em">Codeside</span>' +
     (options.version ? `<span style="color:var(--acc-fg-faint)">${options.version}</span>` : '') +
-    `<span style="color:var(--acc-fg-ghost)">plugin for ${options.ide || 'JetBrains IDEs'}</span>` +
+    `<span style="color:var(--acc-fg-ghost)">${options.byline}</span>` +
     '<span style="flex:1"></span>' +
     `<span style="color:var(--acc-fg-ghost)">${options.date}</span>`
 

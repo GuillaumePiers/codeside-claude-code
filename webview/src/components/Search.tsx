@@ -7,6 +7,7 @@ import { useHoverTarget } from '../hooks/useHoverTarget'
 import { useWheelScroll } from '../hooks/useWheelScroll'
 import { useFieldHistory } from '../hooks/useFieldHistory'
 import { useT } from '../i18n'
+import { shellWordsOf } from '../shellWords'
 import type { Dict } from '../i18n/en'
 import { keyText, pageCaps } from '../panelKeys'
 import type { KeyCap } from './HotkeyCaps'
@@ -426,7 +427,7 @@ export const Search = ({
         {message ? (
           <div className={s.error}>
             <span className={s.errorLabel}>{t.search.failedLabel}</span>
-            <span className={s.errorText}>{message}</span>
+            <span className={s.errorText}>{shellWordsOf(t, message)}</span>
             <button type="button" className={s.errorRetry} onClick={tab === 'ai' ? onRunAi : () => onQuery(query)}>
               {t.search.retry}
             </button>

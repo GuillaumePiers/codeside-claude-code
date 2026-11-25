@@ -100,6 +100,16 @@ describe('applyToFile', () => {
     expect(fs.existsSync(file)).toBe(false)
   })
 
+  it('keeps the Windows line breaks of a file it reverts and restores', () => {
+    const file = path.join(tempDir(), 'a.txt')
+    const edits = [patch(1, 1, ' one', '-two', '+two changed', ' three')]
+    fs.writeFileSync(file, 'one\r\ntwo changed\r\nthree\r\n')
+    expect(applyToFile(file, edits, false)).toBe('reverted')
+    expect(fs.readFileSync(file, 'utf8')).toBe('one\r\ntwo\r\nthree\r\n')
+    expect(applyToFile(file, edits, true)).toBe('restored')
+    expect(fs.readFileSync(file, 'utf8')).toBe('one\r\ntwo changed\r\nthree\r\n')
+  })
+
   it('says missing for a patched file that is gone, and failed for a relative path', () => {
     expect(applyToFile(path.join(tempDir(), 'none.txt'), [patch(1, 1, '-a', '+b')], false)).toBe('missing')
     expect(applyToFile('relative.txt', [patch(1, 1, '-a', '+b')], false)).toBe('failed')

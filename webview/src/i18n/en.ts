@@ -1,3 +1,5 @@
+import { compactNumber, groupThousands } from '../stats/format'
+
 /**
  * Everything the panel says, in English - and the source of truth for every other language.
  *
@@ -1000,6 +1002,8 @@ export const en = {
     /** The other row of that screen: the one carrying the number field. */
     foldLabel: 'Fold long pastes',
     foldSub: (min: number, max: number): string => `From how many lines - ${min} to ${max}`,
+    /** The pencil on a folded paste's chip: it puts the text back into the field. */
+    expand: 'Insert as plain text',
   },
 
   sendKey: {
@@ -1316,6 +1320,8 @@ export const en = {
     crashed: 'Session stopped unexpectedly',
     statistics: 'Statistics',
     closeStatistics: 'Close statistics',
+    /** The cross on a conversation's tab, for screen readers - the tab's title. */
+    closeTab: (title: string): string => `Close ${title}`,
     /** The hub's tab, and one for every run being watched - the run carries its scenario's name. */
     scenarios: 'Scenarios',
     closeScenarios: 'Close scenarios',
@@ -2624,6 +2630,418 @@ export const en = {
     cost: 'spend and usage windows of this session',
     usage: 'subscription windows and when they reset',
     codeReview: 'review a pull request',
+  },
+  /** What the IDE says as a code the panel words (see shellWords.ts): errors and outcomes of its own. */
+  shellWords: {
+    sendFailed: 'The message could not be sent to claude.',
+    stopTaskFailed: (detail: string): string => `Couldn't stop the task: ${detail}`,
+    accountUnreachable: 'The Claude account in use cannot be reached.',
+    newTabAccountUnreachable: 'The Claude account chosen for new conversations cannot be reached. Sign in to it again or pick another one in the accounts screen.',
+    conversationGone: 'This conversation is no longer on disk.',
+    searchFailed: (detail: string): string => `The search failed: ${detail}`,
+    searchFailedPlain: 'The search failed.',
+    searchCorpusFailed: 'The conversations could not be prepared for the search.',
+    mcpReconnecting: (name: string): string => `Reconnecting ${name}…`,
+    mcpSignedIn: (name: string): string => `${name} is signed in.`,
+    mcpSignInBrowser: (name: string): string => `Finish signing in to ${name} in the browser - the list updates itself.`,
+    mcpAdded: (name: string): string => `Added ${name}.`,
+    mcpRemoved: (name: string): string => `Removed ${name}.`,
+    pluginNothing: 'Nothing to act on.',
+    cliSilent: 'The claude CLI did not answer.',
+    scenariosUnwritable: 'Scenarios cannot be written here.',
+    scenarioDraftFailed: 'The scenario could not be written.',
+    improveEmpty: 'There is nothing in the field to rewrite.',
+    improveNeedsUpdate: 'This needs a newer Claude Code - update it and try again.',
+    improveNoAnswer: 'The rewrite did not come back.',
+    modelSwitchFailed: 'The model could not be switched.',
+  },
+  /**
+   * The statistics tab and its achievements (see components/stats). Dates and weekdays come from the
+   * browser in the panel's language (see stats/format.ts); figures arrive already written ("18.4k").
+   */
+  stats: {
+    title: 'STATISTICS',
+    achievementsTitle: 'ACHIEVEMENTS',
+    countingUp: 'counting up…',
+    countingBody: 'Counting up… the figures arrive from the IDE in a moment.',
+    back: 'Back to statistics',
+    saveScreen: 'Save this screen as a picture',
+    saved: 'Saved to your downloads',
+    /** The range switch at the top of the overview. */
+    ranges: { today: 'Today', week: '7 days', month: '30 days', all: 'All time' },
+    /** The range in the line under the title: "today", "last 30 days", "since Aug 26, 2026". */
+    rangeToday: 'today',
+    rangeLast: (days: number): string => `last ${days} days`,
+    rangeSince: (date: string): string => `since ${date}`,
+    /** The same range on the first tile's label: "TODAY", "30D", "ALL". */
+    tagToday: 'TODAY',
+    tagDays: (days: number): string => `${days}D`,
+    tagAll: 'ALL',
+    /** Which projects the figures add up: "one project · today". */
+    scopeOne: 'one project',
+    scopeNone: 'every project together',
+    scopeAll: (projects: number): string => `all ${projects} projects together`,
+    tokensLabel: (tag: string): string => `TOKENS · ${tag}`,
+    /** "+2.1B vs prev" - against the stretch of the same length before it. */
+    versusPrevious: (delta: string): string => `${delta} vs prev`,
+    tokenFoot: {
+      counting: 'counting the tokens…',
+      noneToday: 'no tokens spent today yet',
+      noneRange: 'no tokens spent in this range',
+      hoursUnmarked: 'the hours of it are not marked',
+      busiestHour: (clock: string): string => `busiest hour ${clock}`,
+      perDay: (amount: string): string => `${amount} a day`,
+      inAll: (amount: string): string => `${amount} in all`,
+      oneProject: 'in one project',
+      acrossProjects: (projects: number): string => `across ${projects} projects`,
+    },
+    daysInARow: 'DAYS IN A ROW',
+    daysAtWork: 'DAYS AT WORK',
+    /** The unit after a streak's figure: "12d". */
+    dayUnit: 'd',
+    best: (days: number): string => `best ${days}`,
+    streakBest: (streak: number, best: number): string => `streak ${streak}d · best ${best}`,
+    dotsTip: (active: number, total: number): string => `${active} of the last ${total} days`,
+    dotWorked: (date: string): string => `${date} · worked`,
+    dotQuiet: (date: string): string => `${date} · quiet`,
+    outputLabel: 'WHAT CAME OUT OF IT',
+    /** Beside the number of replies: "replies · 4 sessions". */
+    outputNote: (replies: number, sessions: number): string =>
+      `${replies === 1 ? 'reply' : 'replies'} · ${sessions} ${sessions === 1 ? 'session' : 'sessions'}`,
+    outputFoot: (files: string, forks: number): string =>
+      `${files} files touched · ${forks} ${forks === 1 ? 'fork' : 'forks'} along the way`,
+    seeAll: 'See All',
+    /** The achievement closest to its next line, on the overview: "Next: Reader - 12 to go". */
+    next: 'Next:',
+    everyLineCrossed: 'Every line crossed - nothing left to reach for.',
+    whenYouWork: 'WHEN YOU WORK',
+    heatNote: 'tokens a day · as far back as the panel is wide',
+    heatQuiet: 'quiet',
+    heatBusy: 'busy',
+    heatNothing: (date: string): string => `${date} · nothing that day`,
+    heatTokens: (date: string, amount: string): string => `${date} · ${amount} tokens`,
+    /** Under the calendar, by the tokens: "Most of your work lands Tue–Thu, between 10:00 and 13:00." */
+    workEmpty: 'Nothing here yet - the calendar fills in as you work.',
+    workLands: (days: string, from: string, to: string): string => `Most of your work lands ${days}, between ${from} and ${to}.`,
+    agentDid: 'WHAT THE AGENT DID',
+    noToolsToday: 'No tool calls today.',
+    noToolsRange: 'No tool calls in this range.',
+    tokensWent: 'WHERE THE TOKENS WENT',
+    noTokensToday: 'No tokens today yet.',
+    noTokensRange: 'No tokens in this range yet.',
+    /** A project the ledger has no name for. */
+    unnamed: 'unnamed',
+    filesLabel: 'FILES',
+    filesFoot: (touched: string, refused: number, biggest: string): string =>
+      `${touched} files touched · ${refused} ${refused === 1 ? 'edit' : 'edits'} you turned down · biggest edit ${biggest} lines`,
+    factsLabel: 'SESSIONS · MODELS · FORKS',
+    facts: { sessions: 'Sessions', replies: 'Replies', forks: 'Forks', deepest: 'Deepest chain' },
+    noRepliesToday: 'no replies today',
+    noRepliesRange: 'no replies in this range',
+    /** After the share of each model: "$974 on API prices" - what the plan already paid for. */
+    apiPrice: (money: string): string => `${money} on API prices`,
+    earnedLately: 'EARNED LATELY',
+    nothingEarnedLately: (date: string): string =>
+      `Nothing yet - the first tiers come with the first hour and the first edit. Counting since ${date}.`,
+    /**
+     * Where the tokens come from, on the chart's label: they are not the panel's own turns, and a figure
+     * that looks four times the size of what the panel showed before has to say why.
+     */
+    tokensSource: "Read from Claude Code's own transcripts: every session on this machine, subagents and scenario runs included",
+    /** Said instead of "nothing spent" while the IDE is still reading the transcripts. */
+    countingTokens: "counting the tokens in Claude Code's transcripts…",
+    chart: {
+      today: 'THE TOKENS OF TODAY',
+      hour: 'TOKENS BY THE HOUR',
+      hours: (hours: number): string => `TOKENS BY ${hours} HOURS`,
+      day: 'TOKENS BY THE DAY',
+      twoDays: 'TOKENS BY 2 DAYS',
+      threeDays: 'TOKENS BY 3 DAYS',
+      week: 'TOKENS BY THE WEEK',
+      twoWeeks: 'TOKENS BY 2 WEEKS',
+      month: 'TOKENS BY THE MONTH',
+    },
+    /** "average 412M a day" - the figure between the two is drawn brighter. */
+    averageBefore: 'average',
+    averageAfter: 'a day',
+    averageBasis: (days: number, date: string): string =>
+      `Over the ${days} days from ${date}, the first one Claude Code's transcripts still hold`,
+    barTokens: (amount: string): string => `${amount} tokens`,
+    barQuiet: 'quiet',
+    barBusiest: 'the busiest',
+    noneTodayYet: 'no tokens spent today yet',
+    noneRangeYet: 'no tokens spent in this range yet',
+    todayNote: (total: string, clock: string, peak: string): string => `${total} so far · busiest ${clock} with ${peak}`,
+    rangeNote: (total: string, busiest: string, date: string): string => `${total} in all · busiest day ${busiest} on ${date}`,
+    /** The achievements screen. */
+    filters: { all: 'See All', earned: 'Earned', progress: 'In progress' },
+    achievementsHint: (done: number, total: number, tiers: number, tiersTotal: number): string =>
+      `${done} of ${total} done · ${tiers} of ${tiersTotal} steps`,
+    /** A finished achievement, and the caption under the count of them. */
+    done: 'done',
+    tierSpread: 'tier spread',
+    locked: 'locked',
+    closestOne: 'CLOSEST ONE',
+    toGo: (left: number): string => `${left} to go`,
+    standingCount: (value: number, target: number): string => `${value} of ${target}`,
+    standingDays: (value: number, target: number): string => `${value} of ${target} days`,
+    standingLines: (value: number, target: number): string => `${value} of ${target} lines`,
+    noneEarned: 'Nothing earned yet - the first ones come with the first hour.',
+    allEarned: 'Everything is earned. All of it.',
+    saveOne: (name: string): string => `Save "${name}" for share`,
+    saveForShare: 'Save for share',
+    /** The pictures saved to share: the heading on a single card, and the line under the mark. */
+    posterHeading: 'Look what I got.',
+    posterFor: (ide: string): string => `plugin for ${ide}`,
+    groups: {
+      habit: { name: 'HABIT', note: 'coming back is the whole trick' },
+      pace: { name: 'PACE', note: 'how the replies ran' },
+      code: { name: 'CODE', note: 'what actually landed in the files' },
+      tools: { name: 'TOOLS', note: 'the panel has more of them than one remembers' },
+      around: { name: 'AROUND THE PANEL', note: 'forks, history, the phone, the ceiling' },
+    },
+    /**
+     * The 42 achievements, keyed by the ids of stats/catalogue.ts. A name is a name, and a hint is what
+     * is measured: neither says the line it is measured against - the card shows it already, the figure
+     * against its target underneath and the tier beside the name. A figure in a hint is written out in
+     * full ("100 000 000"), so it never wraps into what reads as two figures.
+     *
+     * `note` is what a tier was earned for, on the overview; `done` is the figure once the top is reached,
+     * where there is one of its own.
+     */
+    items: {
+      'steady-hand': {
+        name: 'Steady hand',
+        hint: 'The longest run of days in a row.',
+        done: (value: number): string => `${value} days`,
+        note: (value: number): string => `${value} days in a row`,
+      },
+      'month-straight': {
+        name: 'Month straight',
+        hint: 'Thirty days in a row, without missing one.',
+        note: (): string => '30 days without a gap',
+      },
+      quarter: {
+        name: 'Quarter',
+        hint: 'Days you worked in the panel.',
+        done: (value: number): string => `${value} days`,
+        note: (value: number): string => `${value} days at work`,
+      },
+      'weekend-crew': {
+        name: 'Weekend crew',
+        hint: 'Saturdays and Sundays you worked.',
+        done: (value: number): string => `${value} days`,
+        note: (value: number): string => `${groupThousands(value)} ${value === 1 ? 'weekend day' : 'weekend days'}`,
+      },
+      'early-riser': {
+        name: 'Early riser',
+        hint: 'Messages you sent before 8:00.',
+        note: (value: number): string => `${value} replies before 8:00`,
+      },
+      'night-shift': {
+        name: 'Night shift',
+        hint: 'Messages you sent after midnight.',
+        note: (value: number): string => `${value} replies after midnight`,
+      },
+      'full-week': {
+        name: 'Full week',
+        hint: 'Weeks where you worked all seven days.',
+        done: (value: number): string => `${groupThousands(value)} ${value === 1 ? 'week' : 'weeks'}`,
+        note: (value: number): string => `${groupThousands(value)} ${value === 1 ? 'full week' : 'full weeks'}`,
+      },
+      'second-wind': {
+        name: 'Second wind',
+        hint: 'Times you came back after a week away.',
+        done: (value: number): string => (value === 1 ? 'once' : `${value} times`),
+        note: (): string => 'came back after a week off',
+      },
+      'two-hundred': {
+        name: 'Sessions',
+        hint: 'Conversations you have opened.',
+        note: (value: number): string => `${value} sessions started`,
+      },
+      'a-year-in': {
+        name: 'A year in',
+        hint: 'Days since your very first message here.',
+        done: (value: number): string => `${value} days`,
+        note: (value: number): string => `${value} days since the first reply`,
+      },
+      'home-for-the-holidays': {
+        name: 'Home for the holidays',
+        hint: 'Dec 24 to Jan 1 with the panel shut. It can wait.',
+        done: (value: number): string => `${value} days`,
+        note: (value: number): string =>
+          `${groupThousands(value)} ${value === 1 ? 'holiday day away from the panel' : 'holiday days away from the panel'}`,
+      },
+      sprint: {
+        name: 'Sprint',
+        hint: 'The most answers finished within one hour.',
+        done: (value: number): string => `${value} in an hour`,
+        note: (value: number): string => `${value} replies inside one hour`,
+      },
+      'quick-turn': {
+        name: 'Quick reply',
+        hint: 'Answers that took under 30 seconds.',
+        note: (value: number): string => `${value} replies under 30 seconds`,
+      },
+      'long-haul': {
+        name: 'Long haul',
+        hint: 'Answers that took more than 10 minutes.',
+        note: (value: number): string =>
+          `${groupThousands(value)} ${value === 1 ? 'reply past 10 minutes' : 'replies past 10 minutes'}`,
+      },
+      'first-diff': {
+        name: 'First diff',
+        hint: 'Your first change to a file.',
+        note: (): string => 'the first edit landed',
+      },
+      'lines-written': {
+        name: 'Library',
+        hint: 'Lines the agent wrote, up to 100 000 000.',
+        done: (): string => 'done',
+        note: (value: number): string => `${compactNumber(value)} lines written`,
+      },
+      'big-diff': {
+        name: 'Big diff',
+        hint: 'The most lines changed in one edit.',
+        done: (value: number): string => groupThousands(value),
+        note: (value: number): string => `${groupThousands(value)} lines accepted whole`,
+      },
+      surgeon: {
+        name: 'Surgeon',
+        hint: 'Edits that changed one line only.',
+        note: (value: number): string => `${value} single-line fixes`,
+      },
+      refactor: {
+        name: 'Refactor',
+        hint: 'The most files changed in one answer.',
+        done: (value: number): string => `${value} files`,
+        note: (value: number): string => `${value} files inside one reply`,
+      },
+      housekeeper: {
+        name: 'Housekeeper',
+        hint: 'Lines the agent deleted.',
+        note: (value: number): string => `${compactNumber(value)} lines deleted`,
+      },
+      'test-first': {
+        name: 'Test first',
+        hint: 'Answers that changed a test file.',
+        note: (value: number): string => `${value} replies touched a test`,
+      },
+      rollback: {
+        name: 'Rollback',
+        hint: 'Edits you refused when asked for permission.',
+        note: (value: number): string => `${value} edits turned down`,
+      },
+      reader: {
+        name: 'Reader',
+        hint: 'Files read by the agent.',
+        note: (value: number): string => `${groupThousands(value)} files read`,
+      },
+      'grep-hound': {
+        name: 'Grep hound',
+        hint: 'Searches the agent ran through the files.',
+        note: (value: number): string => `${groupThousands(value)} searches`,
+      },
+      shell: {
+        name: 'Shell',
+        hint: 'Shell commands the agent ran.',
+        note: (value: number): string => `${groupThousands(value)} commands run`,
+      },
+      writer: {
+        name: 'Writer',
+        hint: 'New files the agent created.',
+        note: (value: number): string => `${groupThousands(value)} files created`,
+      },
+      'todo-keeper': {
+        name: 'Todo keeper',
+        hint: 'Task lists the agent finished to the last item.',
+        note: (value: number): string => `${value} task lists carried to the end`,
+      },
+      planner: {
+        name: 'Planner',
+        hint: 'Plans you approved without changes.',
+        note: (value: number): string => `${groupThousands(value)} ${value === 1 ? 'plan approved' : 'plans approved'}`,
+      },
+      mcp: {
+        name: 'MCP',
+        hint: 'MCP servers connected at the same time.',
+        done: (value: number): string => `${value} at once`,
+        note: (value: number): string =>
+          `${groupThousands(value)} ${value === 1 ? 'server connected at once' : 'servers connected at once'}`,
+      },
+      'plugin-shelf': {
+        name: 'Plugin shelf',
+        hint: 'Plugins you have installed.',
+        note: (value: number): string => `${groupThousands(value)} ${value === 1 ? 'plugin installed' : 'plugins installed'}`,
+      },
+      slash: {
+        name: 'Slash',
+        hint: 'Different built-in commands you have tried.',
+        note: (value: number): string => `${value} built-in commands tried`,
+      },
+      attachment: {
+        name: 'Attachment',
+        hint: 'Files and images you added to a message.',
+        note: (value: number): string => `${value} files and images dropped in`,
+      },
+      forked: {
+        name: 'Forked',
+        hint: 'Your first fork of a conversation.',
+        note: (): string => 'the first fork of a reply',
+      },
+      'fork-master': {
+        name: 'Fork master',
+        hint: 'The most forks in one conversation.',
+        note: (value: number): string => `${value} forks in one tree`,
+      },
+      'deep-tree': {
+        name: 'Deep tree',
+        hint: 'The deepest chain of forks.',
+        done: (value: number): string => `depth ${value}`,
+        note: (value: number): string => `a fork ${value} deep`,
+      },
+      quoted: {
+        name: 'Quoted',
+        hint: 'Quotes you carried into a message.',
+        note: (value: number): string => `${value} selections carried in`,
+      },
+      historian: {
+        name: 'Historian',
+        hint: 'Conversations you reopened a month later.',
+        done: (value: number): string => (value === 1 ? 'once' : `${value} times`),
+        note: (): string => 'reopened a month-old thread',
+      },
+      remote: {
+        name: 'Remote',
+        hint: 'A phone paired with this IDE.',
+        note: (): string => 'a phone paired with the panel',
+      },
+      'on-the-road': {
+        name: 'On the road',
+        hint: 'Messages you sent from a phone.',
+        note: (value: number): string => `${value} replies from the phone`,
+      },
+      watched: {
+        name: 'Watched',
+        hint: 'Times a phone connected to watch the work.',
+        done: (value: number): string => (value === 1 ? 'once' : `${value} times`),
+        note: (): string => 'someone looked in on a project',
+      },
+      ceiling: {
+        name: 'Ceiling',
+        hint: 'Times the five-hour limit ran out.',
+        done: (value: number): string => (value === 1 ? 'once' : `${value} times`),
+        note: (value: number): string => `the five-hour window run out ${value === 1 ? 'once' : `${value} times`}`,
+      },
+      thanks: {
+        name: 'Thanks',
+        hint: 'A star, a review and share with a friend.',
+        done: (): string => 'done',
+        note: (value: number): string =>
+          value >= 3 ? 'said thanks every way there is' : value >= 2 ? 'said thanks two ways' : 'said thanks',
+      },
+    },
   },
 }
 
