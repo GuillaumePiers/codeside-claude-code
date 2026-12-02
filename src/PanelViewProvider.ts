@@ -338,7 +338,8 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     return fs
       .readFileSync(indexPath, 'utf8')
       // Every relative path in the built page (./assets/...) resolves against the build folder.
-      .replace('<head>', `<head>\n    <base href="${base}">\n    <meta http-equiv="Content-Security-Policy" content="${csp}">`)
+      // The style undoes the 20px side padding of VSCode's default webview styles.
+      .replace('<head>', `<head>\n    <base href="${base}">\n    <meta http-equiv="Content-Security-Policy" content="${csp}">\n    <style>body { padding: 0; }</style>`)
       // VSCode serves webview files without CORS headers; module scripts must not ask for them.
       .replace(/ crossorigin/g, '')
   }
