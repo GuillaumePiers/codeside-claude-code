@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import * as path from 'node:path'
 import { supportsFlag } from '../CliHelp'
 import { cliLaunch } from '../CliLaunch'
+import { shellWord } from '../../../webview/src/shellWords'
 import { SESSIONS_FILE } from './SearchIndex'
 
 /**
@@ -158,9 +159,9 @@ export interface AiSearchRun {
 
 /** Find what [query] describes among the conversations in [corpus]; exactly one of onError/onResult is called. */
 export const aiSearch = async (run: AiSearchRun): Promise<void> => {
-  if (!run.query.trim()) return run.onError('Describe what you are looking for.')
+  if (!run.query.trim()) return run.onError(shellWord('searchEmpty'))
   // Without this flag the run has every tool and a permission question nobody can answer.
-  if (!(await supportsFlag(run.executable, '--tools'))) return run.onError('This needs a newer Claude Code - update it and try again.')
+  if (!(await supportsFlag(run.executable, '--tools'))) return run.onError(shellWord('improveNeedsUpdate'))
 
   const args = ['-p', '--tools', 'Grep', 'Read', 'Glob', '--output-format', 'stream-json', '--verbose']
   const add = async (flag: string, ...values: string[]): Promise<void> => {
@@ -191,7 +192,7 @@ export const aiSearch = async (run: AiSearchRun): Promise<void> => {
   })
   const timer = setTimeout(() => {
     child.kill()
-    settle(() => run.onError('The search took too long and was stopped.'))
+    settle(() => run.onError(shellWord('searchTimedOut')))
   }, TIMEOUT_MS)
   run.onStarted(() => child.kill())
 
@@ -226,7 +227,7 @@ export const aiSearch = async (run: AiSearchRun): Promise<void> => {
     settle(() =>
       hits
         ? run.onResult(hits)
-        : run.onError(errorIn(output) ?? (stderr.trim() || 'Claude Code answered with something that is not a list of hits.')),
+        : run.onError(errorIn(output) ?? (stderr.trim() || shellWord('searchUnreadable'))),
     )
   })
 }
