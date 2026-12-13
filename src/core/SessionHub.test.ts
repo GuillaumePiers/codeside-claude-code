@@ -1560,6 +1560,15 @@ describe('SessionHub', () => {
     expect(find('pictureUnopened')).toEqual({ type: 'pictureUnopened', id: 'o2' })
   })
 
+  it('opens only web links in the browser', () => {
+    const opened: string[] = []
+    make({ editor: { ...editorStub(), openExternal: (url: string) => opened.push(url) } })
+    for (const url of ['https://example.com/a?b=c', 'http://localhost:8080/cb', 'file:///etc/passwd', 'javascript:alert(1)', 'vscode://settings', '']) {
+      hub!.handle({ type: 'openExternal', url })
+    }
+    expect(opened).toEqual(['https://example.com/a?b=c', 'http://localhost:8080/cb'])
+  })
+
   it('lists the MCP servers of the conversation, and only out of a live process when asked so', async () => {
     make().handle({ type: 'mcpList', sessionId: 't1', ifRunning: true })
     await new Promise((resolve) => setTimeout(resolve, 100))

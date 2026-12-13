@@ -851,7 +851,7 @@ export class SessionHub {
         void this.sendDebugReport(sessionId)
         return
       case 'openExternal':
-        this.options.editor?.openExternal(str(message.url))
+        this.openExternal(str(message.url))
         return
       case 'rewindPreview':
         void this.previewRewind(sessionId, str(message.uuid))
@@ -1633,6 +1633,18 @@ export class SessionHub {
   // --- MCP servers ------------------------------------------------------------------
 
   /** Later, unless the hub has gone meanwhile. */
+  /** Only web links: the system would hand anything else (`file:`, an app's scheme) to whatever program claims it. */
+  private openExternal(url: string): void {
+    let scheme = ''
+    try {
+      scheme = new URL(url).protocol
+    } catch {
+      // Not a URL at all.
+    }
+    if (scheme === 'http:' || scheme === 'https:') this.options.editor?.openExternal(url)
+    else this.options.log(`refused to open ${scheme || 'unreadable'} link`)
+  }
+
   private later(ms: number, work: () => void): void {
     const timer = setTimeout(() => {
       if (!this.disposed) work()
@@ -1702,7 +1714,7 @@ export class SessionHub {
       this.later(2_000, () => void this.mcpList(sessionId))
       return
     }
-    this.options.editor?.openExternal(url)
+    this.openExternal(url)
     this.options.post({ type: 'mcpActionResult', ok: true, message: shellWord('mcpSignInBrowser', name) })
     for (const delay of [10_000, 25_000, 60_000]) this.later(delay, () => void this.mcpList(sessionId))
   }
