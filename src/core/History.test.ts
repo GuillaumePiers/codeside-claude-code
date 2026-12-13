@@ -85,6 +85,22 @@ describe('transcripts on disk', () => {
     expect(listConversations(project, 1)).toHaveLength(1)
   })
 
+  it('reads a transcript again only once it has changed', () => {
+    const file = path.join(folder, 'live.jsonl')
+    writeJsonl(file, [user('first question')])
+    const at = Math.floor(Date.now() / 1000) - 60
+    fs.utimesSync(file, at, at)
+    const titles = () => listConversations(project).map(({ title, messages }) => ({ title, messages }))
+    expect(titles()).toEqual([{ title: 'first question', messages: 1 }])
+
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('first', 'other'))
+    fs.utimesSync(file, at, at)
+    expect(titles()).toEqual([{ title: 'first question', messages: 1 }])
+
+    fs.appendFileSync(file, JSON.stringify(user('a second one')) + '\n' + JSON.stringify({ type: 'custom-title', customTitle: 'Renamed' }) + '\n')
+    expect(titles()).toEqual([{ title: 'Renamed', messages: 2 }])
+  })
+
   it('reads a title with quotes and escapes whole, and lists a conversation seen through a link once', () => {
     writeJsonl(path.join(folder, 'quoted.jsonl'), [user('hello'), { type: 'ai-title', aiTitle: 'Fix the "login" bug' }])
     const linked = path.join(tempDir(), 'linked')

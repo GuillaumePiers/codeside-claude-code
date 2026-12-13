@@ -116,26 +116,39 @@ const scan = (file: string): { title: string; messages: number; aiTitle?: string
   return { title, messages, aiTitle, customTitle }
 }
 
+type Scanned = ReturnType<typeof scan>
+
+/** What [scan] found in each transcript, kept while the file has the same time and size: a CLI only appends. */
+const scans = new Map<string, { mtime: number; size: number; found: Scanned }>()
+
+const scanned = (file: string, mtime: number, size: number): Scanned => {
+  const kept = scans.get(file)
+  if (kept?.mtime === mtime && kept.size === size) return kept.found
+  const found = scan(file)
+  scans.set(file, { mtime, size, found })
+  return found
+}
+
 /** The project's conversations, newest first; [hidden] ones (a scenario run's) are left out. */
 export const listConversations = (workingDirectory: string, limit = 40, hidden: Set<string> = new Set()): HistoryEntry[] => {
-  const newest = new Map<string, { file: string; id: string; mtime: number }>()
+  const newest = new Map<string, { file: string; id: string; mtime: number; size: number }>()
   for (const dir of projectDirectories(workingDirectory)) {
     for (const name of fs.readdirSync(dir)) {
       const id = name.slice(0, -'.jsonl'.length)
       if (!name.endsWith('.jsonl') || hidden.has(id)) continue
       const file = path.join(dir, name)
-      const mtime = fs.statSync(file).mtimeMs
+      const { mtimeMs: mtime, size } = fs.statSync(file)
       // Under the project's path and under its real path: one conversation, the newer file.
-      if ((newest.get(id)?.mtime ?? -1) < mtime) newest.set(id, { file, id, mtime })
+      if ((newest.get(id)?.mtime ?? -1) < mtime) newest.set(id, { file, id, mtime, size })
     }
   }
   const files = [...newest.values()].sort((a, b) => b.mtime - a.mtime)
 
   const entries: HistoryEntry[] = []
-  for (const { file, id, mtime } of files) {
+  for (const { file, id, mtime, size } of files) {
     if (entries.length >= limit) break
     try {
-      const found = scan(file)
+      const found = scanned(file, mtime, size)
       // A conversation without a single message is an abandoned launch.
       if (found.messages === 0) continue
       entries.push({
