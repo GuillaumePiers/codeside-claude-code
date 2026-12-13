@@ -709,6 +709,19 @@ describe('SessionHub', () => {
     })
   })
 
+  it('reads a ~ at the start of the executable path as the home folder', async () => {
+    const savedHome = process.env.HOME
+    process.env.HOME = home
+    try {
+      fs.mkdirSync(path.join(home, 'bin'))
+      fs.symlinkSync(fakeClaude(), path.join(home, 'bin', 'claude'))
+      make({ executable: '~/bin/claude' }).handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    } finally {
+      process.env.HOME = savedHome
+    }
+  })
+
   it('adds the editor’s note to a message, but not to a slash command', async () => {
     const editor = {
       isDark: () => false,

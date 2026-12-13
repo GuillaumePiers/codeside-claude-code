@@ -2,6 +2,7 @@ import * as fs from 'node:fs'
 import * as vscode from 'vscode'
 import { type EditorSnapshot, MAX_SELECTION_CHARS } from './core/EditorContext'
 import { SessionHub } from './core/SessionHub'
+import { pageHtml } from './core/PageHtml'
 import type { PanelKeyName } from './core/PanelKeys'
 import type { Problem } from './core/Problems'
 import { StatusBar } from './StatusBar'
@@ -326,24 +327,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
         The interface is not built yet. Run <code>pnpm build</code> in the project folder, then reload.</body>`
     }
 
-    const base = webview.asWebviewUri(dist).toString() + '/'
-    const csp = [
-      `default-src 'none'`,
-      `script-src ${webview.cspSource}`,
-      `style-src ${webview.cspSource} 'unsafe-inline'`,
-      `font-src ${webview.cspSource}`,
-      `img-src ${webview.cspSource} data: blob:`,
-      `media-src ${webview.cspSource} data: blob:`,
-      `connect-src ${webview.cspSource}`,
-    ].join('; ')
-
-    return fs
-      .readFileSync(indexPath, 'utf8')
-      // Every relative path in the built page (./assets/...) resolves against the build folder.
-      // The style undoes the 20px side padding of VSCode's default webview styles.
-      .replace('<head>', `<head>\n    <base href="${base}">\n    <meta http-equiv="Content-Security-Policy" content="${csp}">\n    <style>body { padding: 0; }</style>`)
-      // VSCode serves webview files without CORS headers; module scripts must not ask for them.
-      .replace(/ crossorigin/g, '')
+    return pageHtml(fs.readFileSync(indexPath, 'utf8'), webview.asWebviewUri(dist).toString() + '/', webview.cspSource)
   }
 }
 

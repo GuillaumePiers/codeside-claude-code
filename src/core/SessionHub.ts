@@ -6,7 +6,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { ClaudeProcess } from './ClaudeProcess'
-import { claudeHome, conversationFiles, listConversations, projectDirectories, readPage, slugFor, transcriptFile } from './History'
+import { claudeHome, conversationFiles, listConversations, projectDirectories, readPage, transcriptFile } from './History'
 import { scanCommands } from './Commands'
 import { Plugins } from './Plugins'
 import { FORK_WHOLE, type ForkOrigin, inheritedUuids, resolveFork, seamEvent } from './Fork'
@@ -29,10 +29,7 @@ import { AccountDesk } from './accounts/AccountDesk'
 import { AccountUsage } from './accounts/AccountUsage'
 import { isPending } from './accounts/AccountRegistry'
 import { AddedCommands, ModStates, changedCommands, clearedState, isModQuestion, modKindOf, modQuestionEvent, modSlotOf } from './Mods'
-import { SearchIndex, transcriptsOf } from './search/SearchIndex'
-import { snippetAround, type Hit } from './search/TextIndex'
-import { AiRuns } from './search/AiRuns'
-import { aiSearch } from './search/AiSearch'
+import { SearchDesk } from './search/SearchDesk'
 import { type PanelKeyName, panelKeysMessage } from './PanelKeys'
 import {
   SETTING_SOURCES_FLAG,
@@ -260,22 +257,13 @@ const stateOf = ({ id, title, conversationId, model, effort, mode, parentId, gro
   ...(parentId ? { parentId, groupId, depth, quote, fork } : {}),
 })
 
-/** How many hits a list is worth, and how much of a message travels with its hit. */
-const SEARCH_LIMIT = 50
-const SEARCH_TEXT_LIMIT = 3_000
-/** Late enough not to compete with the opening of the project, early enough to be done before anybody searches. */
-const SEARCH_WARM_UP_MS = 20_000
 /** The same allowance the panel's Stop gives a turn before it offers to kill the process. */
 const ACCOUNT_MOVE_DEADLINE_MS = 8_000
-const ERROR_LIMIT = 160
-
-/** The CLI can be verbose when it is unhappy; the strip above the results has room for one line. */
-const shortError = (message: string): string => {
-  const line = message.split('\n').map((l) => l.trim()).find((l) => l) ?? shellWord('searchFailedPlain')
-  return line.length > ERROR_LIMIT ? `${line.slice(0, ERROR_LIMIT)}…` : line
-}
 
 const USAGE_DECLINED = { type: 'usageStats', consent: 'declined', lastSent: 0 } as const
+
+/** `~` and `~/…` as a shell would read them: a path typed into the settings is not seen by one. */
+const withHome = (executable: string): string => executable.replace(/^~(?=$|[\\/])/, os.homedir())
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -327,10 +315,8 @@ export class SessionHub {
   private readonly modStates = new ModStates()
   /** The commands mods registered after their process's first catalogue, for the `/` hint. */
   private readonly addedCommands = new AddedCommands()
-  private searchIndexOf?: SearchIndex
   /** The model's searches under way, by request: a cancel may come before the process does. */
-  private readonly aiRuns = new AiRuns<() => void>((stop) => stop())
-  private readonly searchWarmUp: NodeJS.Timeout
+  private readonly searchDesk: SearchDesk
   private cliVersion?: Promise<string>
   /** Tabs whose conversation is being cut: what is queued waits for the answer. */
   private readonly rewinding = new Set<string>()
@@ -465,14 +451,21 @@ export class SessionHub {
       pollMs: options.accountPollMs,
       waitMs: options.accountWaitMs,
     })
-    // The first build reads every transcript of the project: paid in the background, not at the first keystroke.
-    this.searchWarmUp = setTimeout(() => {
-      this.searchIndex()
-        .refresh({ force: true })
-        .catch((error: unknown) => options.log(`search: warm-up failed: ${String(error)}`))
-    }, options.searchWarmUpMs ?? SEARCH_WARM_UP_MS)
-    this.searchWarmUp.unref()
-    this.executable = options.executable
+    this.searchDesk = new SearchDesk({
+      cwd: options.cwd,
+      searchDir: options.searchDir,
+      warmUpMs: options.searchWarmUpMs,
+      post: options.post,
+      log: options.log,
+      hidden: () => this.scenarioConversations.all(),
+      conversationOf: (sessionId) => this.tabs.get(sessionId)?.conversationId,
+      launch: () => ({
+        executable: this.executable,
+        settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
+        env: this.accounts.variables(this.accounts.current()),
+      }),
+    })
+    this.executable = withHome(options.executable)
     this.ledger = new StatsLedger(options.statsFile, options.log)
     this.tokens = new TranscriptTokens(this.ledger, () => path.join(claudeHome(), 'projects'))
     this.stats = new StatsCollector({
@@ -627,6 +620,7 @@ export class SessionHub {
     const sessionId = str(message.sessionId)
     if (this.accountDesk.handle(message)) return
     if (this.scenarios.handle(message)) return
+    if (this.searchDesk.handle(message)) return
     switch (message.type) {
       case 'ready':
         void this.attach()
@@ -835,15 +829,6 @@ export class SessionHub {
       case 'usageStatsPreview':
         this.options.post({ type: 'usageStatsReport', text: '' })
         return
-      case 'search':
-        void this.find(message)
-        return
-      case 'searchAi':
-        void this.ask(message)
-        return
-      case 'searchCancel':
-        this.aiRuns.cancel(str(message.id))
-        return
       case 'feedbackOpen':
         void this.readCliVersion()
         return
@@ -1011,7 +996,7 @@ export class SessionHub {
 
   dispose(): void {
     this.disposed = true
-    clearTimeout(this.searchWarmUp)
+    this.searchDesk.dispose()
     this.accountDesk.dispose()
     this.accountUsage.dispose()
     this.scenarios.dispose()
@@ -1021,7 +1006,6 @@ export class SessionHub {
     clearTimeout(this.statusTimer)
     clearInterval(this.sleepTimer)
     clearTimeout(this.footprintPrune)
-    this.aiRuns.stopAll()
     for (const tab of this.tabs.values()) tab.process?.kill()
     this.tabs.clear()
     this.stats.dispose()
@@ -1079,129 +1063,6 @@ export class SessionHub {
     void this.sendFiles(true)
     void flags.then(() => this.sendModeAvailability())
     if (auth.loggedIn) void this.refreshModels()
-  }
-
-  // --- Search ------------------------------------------------------------------
-
-  private searchIndex(): SearchIndex {
-    this.searchIndexOf ??= new SearchIndex(
-      this.options.searchDir ? path.join(this.options.searchDir, slugFor(this.options.cwd)) : undefined,
-      () => {
-        const hidden = this.scenarioConversations.all()
-        return transcriptsOf(this.options.cwd).filter((file) => !hidden.has(path.basename(file, '.jsonl')))
-      },
-      this.options.log,
-    )
-    return this.searchIndexOf
-  }
-
-  /** A typed search, in the tab's conversation or the whole project; both scopes are counted either way. */
-  private async find(message: Message): Promise<void> {
-    const id = str(message.id)
-    if (!id) return
-    const onlyThatChat = str(message.scope) === 'chat'
-    const conversation = this.tabs.get(str(message.sessionId))?.conversationId
-    const index = this.searchIndex()
-    try {
-      await index.refresh()
-      const found = index.search(str(message.query), {
-        conversation,
-        onlyThatChat,
-        limit: SEARCH_LIMIT,
-        matchCase: message.matchCase === true,
-        wholeWords: message.wholeWords === true,
-      })
-      this.options.post({
-        type: 'searchResults',
-        id,
-        hits: found.hits.map((hit) => this.hitMessage(index, hit)),
-        terms: found.terms,
-        counts: { chat: found.chatTotal, project: found.total, conversations: found.conversations },
-        total: onlyThatChat ? found.chatTotal : found.total,
-      })
-    } catch (error) {
-      this.options.log(`search failed: ${String(error)}`)
-      this.options.post({ type: 'searchResults', id, hits: [], terms: [], error: shellWord('searchFailed', error instanceof Error ? error.message : String(error)) })
-    }
-  }
-
-  /** A described search: a model reads the conversations as text and names the messages it means. */
-  private async ask(message: Message): Promise<void> {
-    const id = str(message.id)
-    if (!id) return
-    const runs = this.aiRuns
-    runs.asked(id)
-    const failed = (error: string): void =>
-      this.options.post({ type: 'searchResults', id, hits: [], terms: [], error: shortError(error) })
-    const index = this.searchIndex()
-    let corpus: string
-    try {
-      await index.refresh({ force: true })
-      corpus = index.corpus()
-    } catch (error) {
-      this.options.log(`search: the corpus could not be written: ${String(error)}`)
-      if (!runs.finished(id)) failed(shellWord('searchCorpusFailed'))
-      return
-    }
-    // Taken back while the corpus was being written: never started, never paid for.
-    if (runs.isCancelled(id)) {
-      runs.finished(id)
-      return
-    }
-    const env = this.accounts.variables(this.accounts.current())
-    if (!env) {
-      if (!runs.finished(id)) failed('The Claude account in use cannot be reached.')
-      return
-    }
-    await aiSearch({
-      executable: this.executable,
-      corpus,
-      query: str(message.query),
-      settingSources: this.flags.settingSources ? this.settingSources() || undefined : undefined,
-      env,
-      onStarted: (stop) => runs.started(id, stop),
-      onStep: (step) => {
-        if (runs.isCancelled(id)) return
-        // A conversation is named by its title: its id tells nobody anything.
-        const subject = step.kind === 'read' ? index.titleOf(step.subject) : step.subject
-        this.options.post({ type: 'searchProgress', id, kind: step.kind, subject })
-      },
-      onError: (error) => {
-        if (!runs.finished(id)) failed(error)
-      },
-      onResult: (picked) => {
-        if (runs.finished(id)) return
-        // The model names a message, the index says what it is: one it cannot find was invented.
-        const hits = picked.flatMap((hit) => {
-          const found = index.lookup(hit.conversation, hit.uuid)
-          if (!found) return []
-          const { snippet, spans } = snippetAround(found.text, new Map())
-          return [this.hitMessage(index, { message: found, score: 0, snippet, spans }, hit.reason)]
-        })
-        this.options.post({ type: 'searchResults', id, hits, terms: [], total: hits.length })
-      },
-    })
-  }
-
-  private hitMessage(index: SearchIndex, hit: Hit, reason?: string): Message {
-    const { message } = hit
-    const titleSource = index.titleSourceOf(message.conversation)
-    return {
-      conversationId: message.conversation,
-      uuid: message.uuid,
-      speaker: message.speaker,
-      at: message.at,
-      title: index.titleOf(message.conversation),
-      named: titleSource !== 'heuristic',
-      titleSource,
-      messages: index.messagesIn(message.conversation),
-      snippet: hit.snippet,
-      spans: hit.spans,
-      text: message.text.slice(0, SEARCH_TEXT_LIMIT),
-      truncated: message.text.length > SEARCH_TEXT_LIMIT,
-      length: message.text.length,
-      ...(reason ? { reason } : {}),
-    }
   }
 
   // --- Feedback ------------------------------------------------------------------
@@ -2770,7 +2631,7 @@ export class SessionHub {
 
   /** New processes start from [path]; `force` reads its flags again even when it is the same one. */
   private useExecutable(path: string, force = false): boolean {
-    const executable = path || 'claude'
+    const executable = withHome(path || 'claude')
     if (!force && executable === this.executable) return false
     this.executable = executable
     this.cliVersion = undefined
