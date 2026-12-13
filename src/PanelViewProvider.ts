@@ -233,11 +233,6 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     this.hub?.dispose()
   }
 
-  /**
-   * "Send Selection to Codeside": a reference to the selected lines goes into the input field as a chip,
-   * `@src/file.ts (L12:5-L18:30)`, so the agent reads the real file around them.
-   */
-  /** One of the panel's keys, pressed while the panel has the focus. */
   /** The status bar's click: the panel, on the tab that waits for the person if there is one. */
   async focusWaiting(): Promise<void> {
     const focus = this.statusBar.focus
@@ -269,10 +264,15 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     this.hub?.sendTerminalText(selection)
   }
 
+  /** One of the panel's keys, pressed while the panel has the focus. */
   panelKey(command: PanelKeyName): void {
     this.hub?.panelKey(command)
   }
 
+  /**
+   * "Send Selection to Codeside": a reference to the selected lines goes into the input field as a chip,
+   * `@src/file.ts (L12:5-L18:30)`, so the agent reads the real file around them.
+   */
   async sendSelection(): Promise<void> {
     const editor = vscode.window.activeTextEditor
     if (!editor || editor.document.uri.scheme !== 'file') return

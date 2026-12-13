@@ -10,16 +10,14 @@ export default defineConfig({
 
   build: {
     /**
-     * Two pages, not one: the panel inside the IDE and the same interface opened in an ordinary
-     * browser over the shell's local channel (see src/remote). The harness is deliberately not here -
-     * it is a dev-only page, and the build guards against it reaching dist at all (see package.json).
-     *
-     * Naming any input at all switches Vite's default off, so index.html has to be named too.
+     * The panel inside the IDE only. remote.html (the same interface in an ordinary browser over the
+     * shell's local channel, see src/remote) is not built: remote access is not ported to Codeside. The
+     * harness is deliberately not here either - it is a dev-only page, and the build guards against it
+     * reaching dist at all (see package.json).
      */
     rollupOptions: {
       input: {
         index: 'index.html',
-        remote: 'remote.html',
       },
     },
     outDir: 'dist',

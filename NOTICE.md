@@ -53,6 +53,8 @@ whose copyright and license notices are kept unchanged. The interface in
   `webview/src/components/stats/*.tsx`, `webview/src/App.tsx`, `webview/src/i18n/*.ts`: the statistics tab and
   its achievements, in English only in the original, are translated (words in `stats` of the dictionaries,
   dates and weekdays by the browser in the panel's language).
+- `webview/vite.config.ts`, `webview/remote.html`, `webview/mobile.html`: the remote page is no longer built
+  (remote access is not ported), and the pages' titles name Codeside instead of the original product.
 
 The VSCode extension in `src/` is new code replacing the original Kotlin
 JetBrains shell.
