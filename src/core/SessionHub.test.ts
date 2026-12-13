@@ -757,18 +757,21 @@ describe('SessionHub', () => {
     expect((reply.event as { message: { content: { text: string }[] } }).message.content[0].text).toBe('permission: deny (The user declined.)')
   })
 
-  it('draws a waiting permission again for a page that was reloaded, and no longer once answered', async () => {
+  it('rejoins a running turn and draws its waiting permission for a page that was reloaded, and neither once it is over', async () => {
     make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'ask permission' })
     const card = await waitFor(() => find('permission'))
     posted = []
     hub!.handle({ type: 'ready' })
     expect(await waitFor(() => find('permission'))).toEqual(card)
+    expect(find('status')).toEqual({ type: 'status', sessionId: 't1', state: 'running' })
 
     hub!.handle({ type: 'permissionDecision', id: 'perm-1', decision: 'allow' })
+    await waitFor(() => find('status', (m) => m.state === 'idle'))
     posted = []
     hub!.handle({ type: 'ready' })
     await waitFor(() => find('activeTab'))
     expect(find('permission')).toBeUndefined()
+    expect(find('status')).toBeUndefined()
   })
 
   it('remembers only what the CLI offered, and offers no "always" when it offered nothing or forbids it', async () => {

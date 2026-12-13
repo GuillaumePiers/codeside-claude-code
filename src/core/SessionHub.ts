@@ -1059,6 +1059,8 @@ export class SessionHub {
       ...[...this.tabs.values()].map((tab) => ({ type: 'sessionTitle', sessionId: tab.id, title: tab.title })),
     ])
     this.replayTabs()
+    // The page starts every tab at rest: a turn still going is joined, not restarted.
+    for (const tab of this.tabs.values()) if (tab.status === 'running') this.options.post({ type: 'status', sessionId: tab.id, state: 'running' })
     const cards = this.waitingCards()
     if (cards.length > 0) this.options.post(cards)
     const waiting = this.forField ?? []
