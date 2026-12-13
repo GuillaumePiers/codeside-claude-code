@@ -1054,6 +1054,34 @@ describe('SessionHub', () => {
     expect(find('indicators')).toEqual({ type: 'indicators', hidden: ['cost', '3'] })
   })
 
+  it('marks a running turn in the saved tabs, and tells a tab VSCode was closed on once', async () => {
+    const writes: SavedTabs[] = []
+    make({ tabStore: { get: () => undefined, set: (value) => writes.push(value) } }).handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+    await waitFor(() => find('status', (m) => m.state === 'idle'))
+    expect(writes.some((w) => w.tabs.some((t) => t.id === 't1' && t.running === true))).toBe(true)
+    expect(writes.at(-1)?.tabs.find((t) => t.id === 't1')).not.toHaveProperty('running')
+    hub!.dispose()
+
+    let saved: SavedTabs = {
+      tabs: [
+        { id: 't1', title: 'Cut short', model: '', effort: '', mode: 'manual', running: true },
+        { id: 't2', title: 'At rest', model: '', effort: '', mode: 'manual' },
+      ],
+      activeTab: 't1',
+      drafts: {},
+    }
+    posted = []
+    make({ tabStore: { get: () => saved, set: (value) => (saved = value) } }).handle({ type: 'ready' })
+    await waitFor(() => find('project'))
+    expect(all('error')).toEqual([{ type: 'error', sessionId: 't1', message: 'CODESIDE|turnLostOnRestart' }])
+    expect(saved.tabs.every((t) => !t.running)).toBe(true)
+
+    posted = []
+    hub!.handle({ type: 'ready' })
+    await waitFor(() => find('project'))
+    expect(all('error')).toEqual([])
+  })
+
   it('brings back the saved tabs and drafts, unless restoring is off', async () => {
     const savedTabs: SavedTabs = {
       tabs: [{ id: 't1', title: 'Old tab', model: 'opus', effort: '', mode: 'plan' }],

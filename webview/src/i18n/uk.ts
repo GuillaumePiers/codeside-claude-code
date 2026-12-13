@@ -2273,6 +2273,7 @@ export const uk: Dict = {
   },
   shellWords: {
     sendFailed: 'Не вдалося надіслати повідомлення в claude.',
+    turnLostOnRestart: 'VSCode було закрито під час цього ходу, і він зупинився тут. Надішліть повідомлення, щоб продовжити.',
     stopTaskFailed: (detail) => `Не вдалося зупинити задачу: ${detail}`,
     accountUnreachable: 'Акаунт Claude, що використовується, недоступний.',
     newTabAccountUnreachable: 'Акаунт Claude, обраний для нових розмов, недоступний. Увійдіть у нього знову або виберіть інший на екрані акаунтів.',

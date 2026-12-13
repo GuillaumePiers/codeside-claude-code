@@ -2048,6 +2048,7 @@ export const es: Dict = {
   },
   shellWords: {
     sendFailed: 'No se pudo enviar el mensaje a claude.',
+    turnLostOnRestart: 'VSCode se cerró durante este turno, que se detuvo ahí. Envía un mensaje para continuar.',
     stopTaskFailed: (detail) => `No se pudo detener la tarea: ${detail}`,
     accountUnreachable: 'No se puede acceder a la cuenta de Claude en uso.',
     newTabAccountUnreachable: 'No se puede acceder a la cuenta de Claude elegida para las conversaciones nuevas. Vuelve a iniciar sesión en ella o elige otra en la pantalla de cuentas.',

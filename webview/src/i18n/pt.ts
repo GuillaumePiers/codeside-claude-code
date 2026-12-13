@@ -2047,6 +2047,7 @@ export const pt: Dict = {
   },
   shellWords: {
     sendFailed: 'Não foi possível enviar a mensagem ao claude.',
+    turnLostOnRestart: 'O VSCode foi fechado durante esta rodada, que parou ali. Envie uma mensagem para continuar.',
     stopTaskFailed: (detail) => `Não foi possível parar a tarefa: ${detail}`,
     accountUnreachable: 'A conta do Claude em uso não está acessível.',
     newTabAccountUnreachable: 'A conta do Claude escolhida para novas conversas não está acessível. Entre nela de novo ou escolha outra na tela de contas.',

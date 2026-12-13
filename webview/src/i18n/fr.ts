@@ -2070,6 +2070,7 @@ export const fr: Dict = {
   },
   shellWords: {
     sendFailed: "Le message n'a pas pu être envoyé à claude.",
+    turnLostOnRestart: "VSCode a été fermé pendant ce tour, qui s'est arrêté là. Envoyez un message pour reprendre.",
     stopTaskFailed: (detail) => `Impossible d'arrêter la tâche : ${detail}`,
     accountUnreachable: 'Le compte Claude utilisé est injoignable.',
     newTabAccountUnreachable: "Le compte Claude choisi pour les nouvelles conversations est injoignable. Reconnecte-toi à ce compte ou choisis-en un autre dans l'écran des comptes.",

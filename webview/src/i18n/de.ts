@@ -2052,6 +2052,7 @@ export const de: Dict = {
   },
   shellWords: {
     sendFailed: 'Die Nachricht konnte nicht an claude gesendet werden.',
+    turnLostOnRestart: 'VSCode wurde während dieser Runde geschlossen, sie endete an dieser Stelle. Senden Sie eine Nachricht, um weiterzumachen.',
     stopTaskFailed: (detail) => `Die Aufgabe konnte nicht gestoppt werden: ${detail}`,
     accountUnreachable: 'Das verwendete Claude-Konto ist nicht erreichbar.',
     newTabAccountUnreachable: 'Das Claude-Konto für neue Gespräche ist nicht erreichbar. Melde dich erneut an oder wähle im Konten-Bildschirm ein anderes.',

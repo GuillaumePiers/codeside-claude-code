@@ -2035,6 +2035,7 @@ export const ko: Dict = {
   },
   shellWords: {
     sendFailed: '메시지를 claude에 보내지 못했습니다.',
+    turnLostOnRestart: '이 턴 도중 VSCode가 닫혀 여기서 멈췄습니다. 계속하려면 메시지를 보내 주세요.',
     stopTaskFailed: (detail) => `작업을 멈추지 못했습니다: ${detail}`,
     accountUnreachable: '사용 중인 Claude 계정에 연결할 수 없습니다.',
     newTabAccountUnreachable: '새 대화용으로 고른 Claude 계정에 연결할 수 없습니다. 다시 로그인하거나 계정 화면에서 다른 계정을 고르세요.',

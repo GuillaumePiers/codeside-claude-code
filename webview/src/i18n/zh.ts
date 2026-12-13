@@ -2042,6 +2042,7 @@ export const zh: Dict = {
   },
   shellWords: {
     sendFailed: '无法把消息发送给 claude。',
+    turnLostOnRestart: 'VSCode 在这一轮进行中被关闭，这一轮停在了这里。发送一条消息即可继续。',
     stopTaskFailed: (detail) => `无法停止任务：${detail}`,
     accountUnreachable: '无法连接正在使用的 Claude 账号。',
     newTabAccountUnreachable: '无法连接为新对话选择的 Claude 账号。请重新登录，或在账号界面另选一个。',

@@ -2634,6 +2634,7 @@ export const en = {
   /** What the IDE says as a code the panel words (see shellWords.ts): errors and outcomes of its own. */
   shellWords: {
     sendFailed: 'The message could not be sent to claude.',
+    turnLostOnRestart: 'VSCode was closed during this turn, which stopped there. Send a message to carry on.',
     stopTaskFailed: (detail: string): string => `Couldn't stop the task: ${detail}`,
     accountUnreachable: 'The Claude account in use cannot be reached.',
     newTabAccountUnreachable: 'The Claude account chosen for new conversations cannot be reached. Sign in to it again or pick another one in the accounts screen.',

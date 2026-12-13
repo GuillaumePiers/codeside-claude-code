@@ -217,6 +217,8 @@ interface TabState {
   fork?: ForkOrigin
   /** Fast mode asked for this conversation alone. */
   fast?: boolean
+  /** A turn was going when this was written: still set at the next start, VSCode was closed on it. */
+  running?: boolean
 }
 
 export interface SavedTabs {
@@ -246,7 +248,7 @@ const SIDE_HISTORY_KEPT = 10
 const SIDE_TEXT_LIMIT = 20_000
 
 /** What a tab keeps between restarts, out of the live tab. */
-const stateOf = ({ id, title, conversationId, model, effort, mode, parentId, groupId, depth, quote, fork, fast }: Tab): TabState => ({
+const stateOf = ({ id, title, conversationId, model, effort, mode, parentId, groupId, depth, quote, fork, fast, status }: Tab): TabState => ({
   id,
   title,
   conversationId,
@@ -254,6 +256,7 @@ const stateOf = ({ id, title, conversationId, model, effort, mode, parentId, gro
   effort,
   mode,
   ...(fast ? { fast } : {}),
+  ...(status === 'running' ? { running: true } : {}),
   ...(parentId ? { parentId, groupId, depth, quote, fork } : {}),
 })
 
@@ -317,6 +320,8 @@ export class SessionHub {
   private readonly addedCommands = new AddedCommands()
   /** The model's searches under way, by request: a cancel may come before the process does. */
   private readonly searchDesk: SearchDesk
+  /** Tabs VSCode was closed on in the middle of a turn, told so once the page is there (see TabState.running). */
+  private readonly lostTurns = new Set<string>()
   private cliVersion?: Promise<string>
   /** Tabs whose conversation is being cut: what is queued waits for the answer. */
   private readonly rewinding = new Set<string>()
@@ -495,8 +500,9 @@ export class SessionHub {
     if (!saved) return
     this.closed.load(saved.closed ?? [])
     if (this.settings.value.restoreTabs === false) return
-    for (const tab of saved.tabs) {
+    for (const { running, ...tab } of saved.tabs) {
       this.tabs.set(tab.id, { ...tab, status: 'idle' })
+      if (running) this.lostTurns.add(tab.id)
     }
     this.activeTab = saved.activeTab
     this.drafts = saved.drafts ?? {}
@@ -504,6 +510,8 @@ export class SessionHub {
 
   /** Written on every change, so a crash loses nothing either. */
   private saveTabs(): void {
+    // A hub going away has emptied its tabs: what it would write now is no longer the project's.
+    if (this.disposed) return
     this.options.tabStore?.set({
       tabs: [...this.tabs.values()].map(stateOf),
       activeTab: this.activeTab,
@@ -1047,6 +1055,11 @@ export class SessionHub {
     for (const tab of this.tabs.values()) if (tab.status === 'running') this.options.post({ type: 'status', sessionId: tab.id, state: 'running' })
     const cards = this.waitingCards()
     if (cards.length > 0) this.options.post(cards)
+    if (this.lostTurns.size > 0) {
+      for (const id of this.lostTurns) if (this.tabs.has(id)) this.options.post({ type: 'error', sessionId: id, message: shellWord('turnLostOnRestart') })
+      this.lostTurns.clear()
+      this.saveTabs()
+    }
     const waiting = this.forField ?? []
     this.forField = undefined
     if (waiting.length > 0) this.options.post(waiting)
@@ -2917,6 +2930,7 @@ export class SessionHub {
     this.lastActive.set(tab.id, Date.now())
     if (tab.status === status) return
     tab.status = status
+    this.saveTabs()
     this.stats.noteStatus(tab.id, status === 'running')
     this.options.post({ type: 'status', sessionId: tab.id, state: status })
     // The turn is over, whichever way it ended: a process waiting to be raised again goes first, then the queue.

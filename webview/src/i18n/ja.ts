@@ -2052,6 +2052,7 @@ export const ja: Dict = {
   },
   shellWords: {
     sendFailed: 'メッセージを claude に送れませんでした。',
+    turnLostOnRestart: 'このターンの途中で VSCode が閉じられたため、ここで止まりました。続けるにはメッセージを送ってください。',
     stopTaskFailed: (detail) => `タスクを停止できませんでした: ${detail}`,
     accountUnreachable: '使用中の Claude アカウントに接続できません。',
     newTabAccountUnreachable: '新しい会話用に選んだ Claude アカウントに接続できません。もう一度サインインするか、アカウント画面で別のものを選んでください。',
