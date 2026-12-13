@@ -1,5 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { PROMPT_SUGGESTIONS_FLAG } from './CliHelp'
+import { cliLaunch } from './CliLaunch'
 
 /**
  * One running `claude` CLI process for one conversation (one tab).
@@ -88,11 +89,10 @@ export class ClaudeProcess {
       if (options.fork.at) args.push('--resume-session-at', options.fork.at)
     }
 
-    this.child = spawn(options.executable, args, {
+    const launch = cliLaunch(options.executable, args)
+    this.child = spawn(launch.file, launch.args, {
       cwd: options.cwd,
       env: options.env ? { ...process.env, ...options.env } : process.env,
-      // On Windows `claude` is a .cmd shim, which only a shell can start.
-      shell: process.platform === 'win32',
     })
 
     const read = (line: string): void => {

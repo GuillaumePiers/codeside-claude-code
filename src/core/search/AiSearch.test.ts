@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { aiBody, errorIn, parseHits, stepIn } from './AiSearch'
+import { aiBody, aiSearch, errorIn, parseHits, stepIn } from './AiSearch'
 
 const envelope = (result: string, error = false, structured?: string): string =>
   [
@@ -61,5 +61,12 @@ describe('AiSearch', () => {
   it('reads the error out of the envelope', () => {
     expect(errorIn(envelope('"Not logged in"', true))).toBe('Not logged in')
     expect(errorIn(envelope('"fine"'))).toBeUndefined()
+  })
+
+  it('says an empty query as a code the panel words, without starting anything', async () => {
+    const errors: string[] = []
+    const fail = (): never => { throw new Error('nothing should start') }
+    await aiSearch({ executable: 'claude', corpus: '', query: '  ', onStarted: fail, onStep: fail, onError: (e) => errors.push(e), onResult: fail })
+    expect(errors).toEqual(['CODESIDE|searchEmpty'])
   })
 })

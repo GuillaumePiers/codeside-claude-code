@@ -3,6 +3,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { ClaudeProcess } from '../ClaudeProcess'
+import { cliLaunch } from '../CliLaunch'
 import { type Account, AccountRegistry, PENDING_PREFIX, isPending } from './AccountRegistry'
 import { type Environment, environmentFor, keychainServiceFor, keyOf, newAccountId, newStoreDirName, probeEnvironmentFor } from './AccountEnv'
 
@@ -39,10 +40,11 @@ const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 
 export const authStatus = (executable: string, cwd: string, variables: Record<string, string> = {}): Promise<AuthStatus> =>
   new Promise((resolve) => {
+    const launch = cliLaunch(executable, ['auth', 'status', '--json'])
     execFile(
-      executable,
-      ['auth', 'status', '--json'],
-      { timeout: STATUS_TIMEOUT_MS, cwd, env: { ...process.env, ...variables }, shell: process.platform === 'win32' },
+      launch.file,
+      launch.args,
+      { timeout: STATUS_TIMEOUT_MS, cwd, env: { ...process.env, ...variables } },
       (error, stdout) => {
         const none = { installed: true, loggedIn: false, method: '', email: '', plan: '', projectsDirectory: '' }
         if (error && (error as NodeJS.ErrnoException).code === 'ENOENT') return resolve({ ...none, installed: false })

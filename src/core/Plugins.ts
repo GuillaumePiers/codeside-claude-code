@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { cliLaunch } from './CliLaunch'
 import { claudeHome } from './History'
 import { shellWord } from '../../webview/src/shellWords'
 
@@ -51,11 +52,12 @@ export class Plugins {
   constructor(private readonly options: PluginsOptions) {}
 
   private run(args: string[], timeout: number): Promise<RunResult> {
+    const launch = cliLaunch(this.options.executable(), ['plugin', ...args])
     return new Promise((resolve) => {
       execFile(
-        this.options.executable(),
-        ['plugin', ...args],
-        { cwd: this.options.cwd, timeout, maxBuffer: MAX_BUFFER, shell: process.platform === 'win32' },
+        launch.file,
+        launch.args,
+        { cwd: this.options.cwd, timeout, maxBuffer: MAX_BUFFER },
         (error, stdout, stderr) => {
           if (error) this.options.log(`claude plugin ${args.join(' ')}: ${error.message}`)
           resolve({ ok: !error, stdout: String(stdout), stderr: String(stderr) })

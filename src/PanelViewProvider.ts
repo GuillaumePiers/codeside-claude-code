@@ -2,6 +2,7 @@ import * as fs from 'node:fs'
 import * as vscode from 'vscode'
 import { type EditorSnapshot, MAX_SELECTION_CHARS } from './core/EditorContext'
 import { SessionHub } from './core/SessionHub'
+import { pageHtml } from './core/PageHtml'
 import type { PanelKeyName } from './core/PanelKeys'
 import type { Problem } from './core/Problems'
 import { StatusBar } from './StatusBar'
@@ -76,6 +77,8 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
   static readonly viewId = 'codeside.panel'
 
   private hub?: SessionHub
+  /** The page on screen; the hub and its processes outlive it (a view moved elsewhere is a new page). */
+  private view?: vscode.WebviewView
   private readonly diffs = new TurnDiffs()
   private readonly statusBar = new StatusBar()
 
@@ -96,12 +99,27 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     }
     view.webview.html = this.renderHtml(view.webview, dist)
 
-    this.hub?.dispose()
+    this.view = view
+    const hub = (this.hub ??= this.createHub())
+    const messages = view.webview.onDidReceiveMessage((payload: unknown) => {
+      try {
+        hub.handle((typeof payload === 'string' ? JSON.parse(payload) : payload) as Record<string, unknown>)
+      } catch (error) {
+        this.log.appendLine(`unreadable message from the page: ${String(error)}`)
+      }
+    })
+    view.onDidDispose(() => {
+      messages.dispose()
+      if (this.view === view) this.view = undefined
+    })
+  }
+
+  private createHub(): SessionHub {
     const hub = new SessionHub({
       cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd(),
       executable: vscode.workspace.getConfiguration('codeside').get<string>('claudePath') || 'claude',
       version: String((this.context.extension.packageJSON as { version?: string }).version ?? ''),
-      post: (message) => void view.webview.postMessage(message),
+      post: (message) => void this.view?.webview.postMessage(message),
       log: (line) => this.log.appendLine(line),
       // The statistics are about the person, across projects and windows: one file for the machine.
       statsFile: vscode.Uri.joinPath(this.context.globalStorageUri, 'statistics.json').fsPath,
@@ -184,19 +202,10 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
         clipboardRead: () => Promise.resolve(vscode.env.clipboard.readText()),
         notify: (text) => void vscode.window.showInformationMessage(text),
         openKeymap: () => void vscode.commands.executeCommand('workbench.action.openGlobalKeybindings', 'codeside.'),
-        isAway: () => !view.visible || !vscode.window.state.focused,
+        isAway: () => !this.view?.visible || !vscode.window.state.focused,
         // The extension host cannot play audio, so the page plays the file from its own build folder.
-        playSound: (file, volume) => void view.webview.postMessage({ codesideSound: file, volume }),
+        playSound: (file, volume) => void this.view?.webview.postMessage({ codesideSound: file, volume }),
       },
-    })
-    this.hub = hub
-
-    view.webview.onDidReceiveMessage((payload: unknown) => {
-      try {
-        hub.handle((typeof payload === 'string' ? JSON.parse(payload) : payload) as Record<string, unknown>)
-      } catch (error) {
-        this.log.appendLine(`unreadable message from the page: ${String(error)}`)
-      }
     })
     const themeListener = vscode.window.onDidChangeActiveColorTheme(() => hub.themeChanged())
     const dockListener = vscode.workspace.onDidChangeConfiguration((change) => {
@@ -217,25 +226,14 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
       vscode.window.onDidChangeActiveTextEditor(editorMoved),
       vscode.window.onDidChangeTextEditorSelection(editorMoved),
     ]
-    view.onDidDispose(() => {
-      if (settle) clearTimeout(settle)
-      for (const listener of editorListeners) listener.dispose()
-      themeListener.dispose()
-      dockListener.dispose()
-      hub.dispose()
-      this.statusBar.show(undefined)
-    })
+    this.context.subscriptions.push(themeListener, dockListener, ...editorListeners, { dispose: () => clearTimeout(settle) })
+    return hub
   }
 
   dispose(): void {
     this.hub?.dispose()
   }
 
-  /**
-   * "Send Selection to Codeside": a reference to the selected lines goes into the input field as a chip,
-   * `@src/file.ts (L12:5-L18:30)`, so the agent reads the real file around them.
-   */
-  /** One of the panel's keys, pressed while the panel has the focus. */
   /** The status bar's click: the panel, on the tab that waits for the person if there is one. */
   async focusWaiting(): Promise<void> {
     const focus = this.statusBar.focus
@@ -267,10 +265,15 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     this.hub?.sendTerminalText(selection)
   }
 
+  /** One of the panel's keys, pressed while the panel has the focus. */
   panelKey(command: PanelKeyName): void {
     this.hub?.panelKey(command)
   }
 
+  /**
+   * "Send Selection to Codeside": a reference to the selected lines goes into the input field as a chip,
+   * `@src/file.ts (L12:5-L18:30)`, so the agent reads the real file around them.
+   */
   async sendSelection(): Promise<void> {
     const editor = vscode.window.activeTextEditor
     if (!editor || editor.document.uri.scheme !== 'file') return
@@ -324,23 +327,7 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
         The interface is not built yet. Run <code>pnpm build</code> in the project folder, then reload.</body>`
     }
 
-    const base = webview.asWebviewUri(dist).toString() + '/'
-    const csp = [
-      `default-src 'none'`,
-      `script-src ${webview.cspSource}`,
-      `style-src ${webview.cspSource} 'unsafe-inline'`,
-      `font-src ${webview.cspSource}`,
-      `img-src ${webview.cspSource} data: blob:`,
-      `media-src ${webview.cspSource} data: blob:`,
-      `connect-src ${webview.cspSource}`,
-    ].join('; ')
-
-    return fs
-      .readFileSync(indexPath, 'utf8')
-      // Every relative path in the built page (./assets/...) resolves against the build folder.
-      .replace('<head>', `<head>\n    <base href="${base}">\n    <meta http-equiv="Content-Security-Policy" content="${csp}">`)
-      // VSCode serves webview files without CORS headers; module scripts must not ask for them.
-      .replace(/ crossorigin/g, '')
+    return pageHtml(fs.readFileSync(indexPath, 'utf8'), webview.asWebviewUri(dist).toString() + '/', webview.cspSource)
   }
 }
 

@@ -2,12 +2,12 @@
   "name": "codeside",
   "displayName": "Codeside",
   "description": "A chat GUI for Claude Code. Independent modified version of Amazing Claude Code GUI by Maksim Zolotoi, not the original.",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "publisher": "GuillaumePierson",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
-    "url": "https://gitlab.gpierson.fr/desktop/lookout-claude-code.git"
+    "url": "https://gitlab.gpierson.fr/vscode/codeside-claude-code.git"
   },
   "private": true,
   "engines": {
@@ -231,7 +231,7 @@
     "build": "pnpm build:webview && pnpm build:extension",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
-    "package": "pnpm build && vsce package --no-dependencies --baseContentUrl https://gitlab.gpierson.fr/desktop/lookout-claude-code/-/raw/main/ --baseImagesUrl https://gitlab.gpierson.fr/desktop/lookout-claude-code/-/raw/main/",
+    "package": "pnpm build && vsce package --no-dependencies --baseContentUrl https://gitlab.gpierson.fr/vscode/codeside-claude-code/-/raw/main/ --baseImagesUrl https://gitlab.gpierson.fr/vscode/codeside-claude-code/-/raw/main/",
     "lint": "eslint src",
     "test": "vitest run"
   },

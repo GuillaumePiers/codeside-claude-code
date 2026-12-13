@@ -179,11 +179,11 @@ describe('SessionHub', () => {
       input: { questions: [expect.objectContaining({ question: 'Pick one' })] },
     })
 
-    // A page that reloads is handed what the mods have standing - not the toast, not the log.
+    // A page that reloads is handed what the mods have standing and the question still waiting - not the toast, not the log.
     posted = []
     hub!.handle({ type: 'ready' })
     await waitFor(() => find('init'))
-    expect(all('agent').filter((m) => !m.replay).map((m) => (m.event as Message).subtype)).toEqual(['ui_status', 'ui_panes'])
+    expect(all('agent').filter((m) => !m.replay).map((m) => (m.event as Message).subtype)).toEqual(['acc_mod_question', 'ui_status', 'ui_panes'])
     expect(find('addedCommands')).toBeDefined()
 
     // The question is answered the way any question is.
@@ -709,6 +709,19 @@ describe('SessionHub', () => {
     })
   })
 
+  it('reads a ~ at the start of the executable path as the home folder', async () => {
+    const savedHome = process.env.HOME
+    process.env.HOME = home
+    try {
+      fs.mkdirSync(path.join(home, 'bin'))
+      fs.symlinkSync(fakeClaude(), path.join(home, 'bin', 'claude'))
+      make({ executable: '~/bin/claude' }).handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+      await waitFor(() => find('agent', (m) => (m.event as Message).type === 'result'))
+    } finally {
+      process.env.HOME = savedHome
+    }
+  })
+
   it('adds the editor’s note to a message, but not to a slash command', async () => {
     const editor = {
       isDark: () => false,
@@ -755,6 +768,23 @@ describe('SessionHub', () => {
     expect(find('permissionResolved')).toEqual({ type: 'permissionResolved', sessionId: 't1', id: 'perm-1', decision: 'deny' })
     const reply = await waitFor(() => find('agent', (m) => (m.event as Message).type === 'assistant'))
     expect((reply.event as { message: { content: { text: string }[] } }).message.content[0].text).toBe('permission: deny (The user declined.)')
+  })
+
+  it('rejoins a running turn and draws its waiting permission for a page that was reloaded, and neither once it is over', async () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'ask permission' })
+    const card = await waitFor(() => find('permission'))
+    posted = []
+    hub!.handle({ type: 'ready' })
+    expect(await waitFor(() => find('permission'))).toEqual(card)
+    expect(find('status')).toEqual({ type: 'status', sessionId: 't1', state: 'running' })
+
+    hub!.handle({ type: 'permissionDecision', id: 'perm-1', decision: 'allow' })
+    await waitFor(() => find('status', (m) => m.state === 'idle'))
+    posted = []
+    hub!.handle({ type: 'ready' })
+    await waitFor(() => find('activeTab'))
+    expect(find('permission')).toBeUndefined()
+    expect(find('status')).toBeUndefined()
   })
 
   it('remembers only what the CLI offered, and offers no "always" when it offered nothing or forbids it', async () => {
@@ -1022,6 +1052,34 @@ describe('SessionHub', () => {
     expect(find('theme')).toEqual({ type: 'theme', theme: 'dark', ideDark: true })
     expect(find('spellcheck')).toEqual({ type: 'spellcheck', on: true })
     expect(find('indicators')).toEqual({ type: 'indicators', hidden: ['cost', '3'] })
+  })
+
+  it('marks a running turn in the saved tabs, and tells a tab VSCode was closed on once', async () => {
+    const writes: SavedTabs[] = []
+    make({ tabStore: { get: () => undefined, set: (value) => writes.push(value) } }).handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'hello' })
+    await waitFor(() => find('status', (m) => m.state === 'idle'))
+    expect(writes.some((w) => w.tabs.some((t) => t.id === 't1' && t.running === true))).toBe(true)
+    expect(writes.at(-1)?.tabs.find((t) => t.id === 't1')).not.toHaveProperty('running')
+    hub!.dispose()
+
+    let saved: SavedTabs = {
+      tabs: [
+        { id: 't1', title: 'Cut short', model: '', effort: '', mode: 'manual', running: true },
+        { id: 't2', title: 'At rest', model: '', effort: '', mode: 'manual' },
+      ],
+      activeTab: 't1',
+      drafts: {},
+    }
+    posted = []
+    make({ tabStore: { get: () => saved, set: (value) => (saved = value) } }).handle({ type: 'ready' })
+    await waitFor(() => find('project'))
+    expect(all('error')).toEqual([{ type: 'error', sessionId: 't1', message: 'CODESIDE|turnLostOnRestart' }])
+    expect(saved.tabs.every((t) => !t.running)).toBe(true)
+
+    posted = []
+    hub!.handle({ type: 'ready' })
+    await waitFor(() => find('project'))
+    expect(all('error')).toEqual([])
   })
 
   it('brings back the saved tabs and drafts, unless restoring is off', async () => {
@@ -1541,6 +1599,15 @@ describe('SessionHub', () => {
     expect(calls.opened[0]).toMatch(/pasted\/picture-[0-9a-f]{16}\.png$/)
     hub!.handle({ type: 'openPicture', id: 'o2', place: { kind: 'said', sessionId: 't1', uuid: 'nope', image: 0 } })
     expect(find('pictureUnopened')).toEqual({ type: 'pictureUnopened', id: 'o2' })
+  })
+
+  it('opens only web links in the browser', () => {
+    const opened: string[] = []
+    make({ editor: { ...editorStub(), openExternal: (url: string) => opened.push(url) } })
+    for (const url of ['https://example.com/a?b=c', 'http://localhost:8080/cb', 'file:///etc/passwd', 'javascript:alert(1)', 'vscode://settings', '']) {
+      hub!.handle({ type: 'openExternal', url })
+    }
+    expect(opened).toEqual(['https://example.com/a?b=c', 'http://localhost:8080/cb'])
   })
 
   it('lists the MCP servers of the conversation, and only out of a live process when asked so', async () => {

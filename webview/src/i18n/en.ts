@@ -2634,6 +2634,7 @@ export const en = {
   /** What the IDE says as a code the panel words (see shellWords.ts): errors and outcomes of its own. */
   shellWords: {
     sendFailed: 'The message could not be sent to claude.',
+    turnLostOnRestart: 'VSCode was closed during this turn, which stopped there. Send a message to carry on.',
     stopTaskFailed: (detail: string): string => `Couldn't stop the task: ${detail}`,
     accountUnreachable: 'The Claude account in use cannot be reached.',
     newTabAccountUnreachable: 'The Claude account chosen for new conversations cannot be reached. Sign in to it again or pick another one in the accounts screen.',
@@ -2641,6 +2642,9 @@ export const en = {
     searchFailed: (detail: string): string => `The search failed: ${detail}`,
     searchFailedPlain: 'The search failed.',
     searchCorpusFailed: 'The conversations could not be prepared for the search.',
+    searchEmpty: 'Describe what you are looking for.',
+    searchTimedOut: 'The search took too long and was stopped.',
+    searchUnreadable: 'Claude Code answered with something that is not a list of results.',
     mcpReconnecting: (name: string): string => `Reconnecting ${name}…`,
     mcpSignedIn: (name: string): string => `${name} is signed in.`,
     mcpSignInBrowser: (name: string): string => `Finish signing in to ${name} in the browser - the list updates itself.`,
@@ -2650,6 +2654,8 @@ export const en = {
     cliSilent: 'The claude CLI did not answer.',
     scenariosUnwritable: 'Scenarios cannot be written here.',
     scenarioDraftFailed: 'The scenario could not be written.',
+    scenarioDraftEmpty: 'Describe the round of work first.',
+    scenarioDraftTimedOut: 'Writing the scenario took too long and was stopped.',
     improveEmpty: 'There is nothing in the field to rewrite.',
     improveNeedsUpdate: 'This needs a newer Claude Code - update it and try again.',
     improveNoAnswer: 'The rewrite did not come back.',

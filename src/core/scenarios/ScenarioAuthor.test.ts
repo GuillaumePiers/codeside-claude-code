@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { authorBody, atTheFloor, catalogue, errorIn, parseScenario, withInputBrackets } from './ScenarioAuthor'
+import { authorBody, atTheFloor, catalogue, errorIn, parseScenario, withInputBrackets, writeScenario } from './ScenarioAuthor'
 
 const answer = {
   name: 'Nightly review',
@@ -65,5 +65,15 @@ describe('ScenarioAuthor', () => {
     const body = authorBody('  review it  ', skills)
     expect(body.endsWith('<<<DESCRIPTION\nreview it\nDESCRIPTION>>>\n')).toBe(true)
     expect(body).toContain('so that a panel can walk it later')
+  })
+
+  it('says an empty description as a code the panel words, without starting anything', async () => {
+    const errors: string[] = []
+    const fail = (): never => { throw new Error('nothing should start') }
+    await writeScenario({
+      executable: 'claude', cwd: '', description: ' ', scope: 'project', model: '', effort: '', skills: new Map(), readable: [],
+      onStarted: fail, onError: (e) => errors.push(e), onResult: fail,
+    })
+    expect(errors).toEqual(['CODESIDE|scenarioDraftEmpty'])
   })
 })

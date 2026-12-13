@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { cliLaunch } from './CliLaunch'
 
 /**
  * Which launch flags the installed CLI knows, read once from `claude --help` per executable. A flag it
@@ -12,9 +13,8 @@ const helpOf = (executable: string): Promise<string> => {
   let help = cache.get(executable)
   if (!help) {
     help = new Promise((resolve) => {
-      execFile(executable, ['--help'], { timeout: HELP_TIMEOUT_MS, shell: process.platform === 'win32' }, (error, stdout) =>
-        resolve(error ? '' : String(stdout)),
-      )
+      const launch = cliLaunch(executable, ['--help'])
+      execFile(launch.file, launch.args, { timeout: HELP_TIMEOUT_MS }, (error, stdout) => resolve(error ? '' : String(stdout)))
     })
     // A failed read is asked again next time: the CLI may have been installed meanwhile.
     void help.then((text) => {
@@ -40,7 +40,7 @@ export interface CliRun {
 
 /**
  * One run of the CLI with `input` on stdin, for the things it answers by itself (`/config`, a rewrite of
- * a draft, `mcp add`). Never through a shell: every argument goes as it is.
+ * a draft, `mcp add`). Never through a shell (see CliLaunch.ts): every argument goes as it is.
  */
 export const runCli = (
   executable: string,
@@ -51,10 +51,11 @@ export const runCli = (
   env?: Record<string, string>,
 ): Promise<CliRun> =>
   new Promise((resolve) => {
+    const launch = cliLaunch(executable, args)
     const child = execFile(
-      executable,
-      args,
-      { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, shell: process.platform === 'win32', env: env ? { ...process.env, ...env } : process.env },
+      launch.file,
+      launch.args,
+      { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env },
       (error, stdout, stderr) => resolve({ ok: !error, stdout: String(stdout), stderr: String(stderr) || (error ? error.message : '') }),
     )
     // A CLI that answers without reading what it was given closes the pipe first: nothing to report.

@@ -12,4 +12,4 @@
 export const THANKS_LINKS: Readonly<Record<string, string>> = {}
 
 /** Where bugs and requests about Codeside go. */
-export const ISSUES_URL = 'https://gitlab.gpierson.fr/desktop/lookout-claude-code/-/issues'
+export const ISSUES_URL = 'https://gitlab.gpierson.fr/vscode/codeside-claude-code/-/issues'

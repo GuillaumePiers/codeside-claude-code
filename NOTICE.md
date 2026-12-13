@@ -47,11 +47,14 @@ whose copyright and license notices are kept unchanged. The interface in
 - `webview/src/shellWords.ts` (added) and its test, `webview/src/components/items/Rows.tsx`, `Mcp.tsx`,
   `Plugins.tsx`, `Search.tsx`, `scenarios/NewScenarioForm.tsx`, `webview/src/feed/improve.ts`,
   `webview/src/i18n/*.ts`: the errors and outcomes the extension sends as codes (`CODESIDE|<code>|<argument>`)
-  are worded in the panel's language, the prompt improver's and a refused model switch included.
+  are worded in the panel's language, the prompt improver's and a refused model switch included; the AI
+  search's and the scenario writer's own errors as well, and the note on a turn VSCode was closed on.
 - `webview/src/stats/catalogue.ts`, `achievements.ts`, `compute.ts`, `format.ts`, `poster.ts` and their tests,
   `webview/src/components/stats/*.tsx`, `webview/src/App.tsx`, `webview/src/i18n/*.ts`: the statistics tab and
   its achievements, in English only in the original, are translated (words in `stats` of the dictionaries,
   dates and weekdays by the browser in the panel's language).
+- `webview/vite.config.ts`, `webview/remote.html`, `webview/mobile.html`: the remote page is no longer built
+  (remote access is not ported), and the pages' titles name Codeside instead of the original product.
 
 The VSCode extension in `src/` is new code replacing the original Kotlin
 JetBrains shell.

@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process'
 import type { Scenario, ScenarioCard, ScenarioCardSlot, ScenarioInput, ScenarioScope, ScenarioStage, ScenarioStageEach } from '../../../webview/src/protocol'
 import { MAX_CARD_RETRIES, MAX_STAGE_REPEAT, mentionedSlots } from '../../../webview/src/scenarios/rules'
 import { supportsFlag } from '../CliHelp'
+import { cliLaunch } from '../CliLaunch'
+import { shellWord } from '../../../webview/src/shellWords'
 import { SCENARIO_VERSION, newId } from './ScenarioStore'
 
 /**
@@ -330,9 +332,9 @@ export interface AuthorRun {
 
 /** Write a scenario from [description]; exactly one of onError/onResult is called. */
 export const writeScenario = async (run: AuthorRun): Promise<void> => {
-  if (!run.description.trim()) return run.onError('Describe the round of work first.')
+  if (!run.description.trim()) return run.onError(shellWord('scenarioDraftEmpty'))
   // Without this flag the run has every tool there is and a permission question nobody can answer.
-  if (!(await supportsFlag(run.executable, '--tools'))) return run.onError('This needs a newer Claude Code - update it and try again.')
+  if (!(await supportsFlag(run.executable, '--tools'))) return run.onError(shellWord('improveNeedsUpdate'))
 
   const { model, effort } = atTheFloor(run.model, run.effort)
   const args = ['-p', '--tools', 'Grep', 'Read', 'Glob']
@@ -357,15 +359,15 @@ export const writeScenario = async (run: AuthorRun): Promise<void> => {
     settled = true
     outcome()
   }
-  const child = spawn(run.executable, args, {
+  const launch = cliLaunch(run.executable, args)
+  const child = spawn(launch.file, launch.args, {
     cwd: run.cwd,
     env: run.env ? { ...process.env, ...run.env } : process.env,
-    shell: process.platform === 'win32',
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   const timer = setTimeout(() => {
     child.kill()
-    settle(() => run.onError('Writing the scenario took too long and was stopped.'))
+    settle(() => run.onError(shellWord('scenarioDraftTimedOut')))
   }, TIMEOUT_MS)
   run.onStarted(() => child.kill())
 
@@ -392,7 +394,7 @@ export const writeScenario = async (run: AuthorRun): Promise<void> => {
     settle(() =>
       scenario
         ? run.onResult(scenario)
-        : run.onError(errorIn(output) ?? (stderr.trim() || 'Claude Code answered with something that is not a scenario.')),
+        : run.onError(errorIn(output) ?? (stderr.trim() || shellWord('scenarioDraftFailed'))),
     )
   })
 }
