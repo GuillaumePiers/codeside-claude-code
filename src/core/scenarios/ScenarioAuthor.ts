@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import type { Scenario, ScenarioCard, ScenarioCardSlot, ScenarioInput, ScenarioScope, ScenarioStage, ScenarioStageEach } from '../../../webview/src/protocol'
 import { MAX_CARD_RETRIES, MAX_STAGE_REPEAT, mentionedSlots } from '../../../webview/src/scenarios/rules'
 import { supportsFlag } from '../CliHelp'
+import { cliLaunch } from '../CliLaunch'
 import { SCENARIO_VERSION, newId } from './ScenarioStore'
 
 /**
@@ -357,10 +358,10 @@ export const writeScenario = async (run: AuthorRun): Promise<void> => {
     settled = true
     outcome()
   }
-  const child = spawn(run.executable, args, {
+  const launch = cliLaunch(run.executable, args)
+  const child = spawn(launch.file, launch.args, {
     cwd: run.cwd,
     env: run.env ? { ...process.env, ...run.env } : process.env,
-    shell: process.platform === 'win32',
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   const timer = setTimeout(() => {

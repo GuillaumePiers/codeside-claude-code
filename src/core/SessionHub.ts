@@ -24,7 +24,7 @@ import { RunStore } from './scenarios/RunStore'
 import { ScheduleStore } from './scenarios/ScheduleStore'
 import { ScenarioConversations } from './scenarios/ScenarioConversations'
 import { type CarryOnReason, CarryOns, carryOnWords, forAgent, helpersAtWork, isDue, isLimitRefusal, limitAcross, limitWait, rateLimitOf } from './CarryOns'
-import { Accounts } from './accounts/Accounts'
+import { Accounts, authStatus as cliAuthStatus } from './accounts/Accounts'
 import { AccountDesk } from './accounts/AccountDesk'
 import { AccountUsage } from './accounts/AccountUsage'
 import { isPending } from './accounts/AccountRegistry'
@@ -3096,31 +3096,13 @@ export class SessionHub {
   }
 
   /** `claude auth status --json`, which tells whether the CLI is installed and signed in. */
-  private authStatus(): Promise<{ installed: boolean; loggedIn: boolean; email?: string; executablePath?: string }> {
-    return new Promise((resolve) => {
-      execFile(
-        this.executable,
-        ['auth', 'status', '--json'],
-        {
-          timeout: 15_000,
-          cwd: this.options.cwd,
-          env: { ...process.env, ...(this.accounts.variables(this.accounts.current()) ?? {}) },
-          shell: process.platform === 'win32',
-        },
-        (error, stdout) => {
-          const executablePath = this.executable !== 'claude' ? { executablePath: this.executable } : {}
-          if (error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
-            resolve({ installed: false, loggedIn: false, ...executablePath })
-            return
-          }
-          try {
-            const status = JSON.parse(stdout) as { loggedIn?: boolean; email?: string }
-            resolve({ installed: true, loggedIn: Boolean(status.loggedIn), email: status.email, ...executablePath })
-          } catch {
-            resolve({ installed: true, loggedIn: false, ...executablePath })
-          }
-        },
-      )
-    })
+  private async authStatus(): Promise<{ installed: boolean; loggedIn: boolean; email?: string; executablePath?: string }> {
+    const status = await cliAuthStatus(this.executable, this.options.cwd, this.accounts.variables(this.accounts.current()) ?? {})
+    return {
+      installed: status.installed,
+      loggedIn: status.loggedIn,
+      ...(status.email ? { email: status.email } : {}),
+      ...(this.executable !== 'claude' ? { executablePath: this.executable } : {}),
+    }
   }
 }

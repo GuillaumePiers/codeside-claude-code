@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import * as path from 'node:path'
 import { supportsFlag } from '../CliHelp'
+import { cliLaunch } from '../CliLaunch'
 import { SESSIONS_FILE } from './SearchIndex'
 
 /**
@@ -182,10 +183,10 @@ export const aiSearch = async (run: AiSearchRun): Promise<void> => {
     outcome()
   }
 
-  const child = spawn(run.executable, args, {
+  const launch = cliLaunch(run.executable, args)
+  const child = spawn(launch.file, launch.args, {
     cwd: run.corpus,
     env: run.env ? { ...process.env, ...run.env } : process.env,
-    shell: process.platform === 'win32',
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   const timer = setTimeout(() => {
