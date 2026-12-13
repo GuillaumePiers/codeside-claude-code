@@ -1059,6 +1059,8 @@ export class SessionHub {
       ...[...this.tabs.values()].map((tab) => ({ type: 'sessionTitle', sessionId: tab.id, title: tab.title })),
     ])
     this.replayTabs()
+    const cards = this.waitingCards()
+    if (cards.length > 0) this.options.post(cards)
     const waiting = this.forField ?? []
     this.forField = undefined
     if (waiting.length > 0) this.options.post(waiting)
@@ -2891,14 +2893,16 @@ export class SessionHub {
     if (request.toolName === ASK_TOOL && request.toolUseId && Array.isArray(request.input.questions)) {
       this.asks.set(request.toolUseId, { tab, request })
       // A mod's question has no call in the conversation for the feed to draw its card from.
-      if (isModQuestion(request.toolUseId)) {
-        this.options.post({ type: 'agent', sessionId: tab.id, event: modQuestionEvent(request.toolUseId, request.input) })
-      }
+      if (isModQuestion(request.toolUseId)) this.options.post(this.modQuestionMessage(tab, request))
       return
     }
 
     this.permissions.set(request.requestId, { tab, request })
-    this.options.post({
+    this.options.post(this.permissionMessage(tab, request))
+  }
+
+  private permissionMessage(tab: Tab, request: ToolPermission): Message {
+    return {
       type: 'permission',
       id: request.requestId,
       sessionId: tab.id,
@@ -2909,7 +2913,19 @@ export class SessionHub {
       ...(request.reason ? { reason: request.reason } : {}),
       ...(rememberRules(request).length === 0 ? { rememberable: false } : {}),
       ...(request.agentId ? { agentId: request.agentId } : {}),
-    })
+    }
+  }
+
+  private modQuestionMessage(tab: Tab, request: ToolPermission): Message {
+    return { type: 'agent', sessionId: tab.id, event: modQuestionEvent(request.toolUseId ?? '', request.input) }
+  }
+
+  /** What the CLI still waits on and only a card of ours shows: a reloaded page has none of them. */
+  private waitingCards(): Message[] {
+    return [
+      ...[...this.permissions.values()].map(({ tab, request }) => this.permissionMessage(tab, request)),
+      ...[...this.asks.values()].filter(({ request }) => isModQuestion(request.toolUseId ?? '')).map(({ tab, request }) => this.modQuestionMessage(tab, request)),
+    ]
   }
 
   private decide(id: string, decision: string): void {

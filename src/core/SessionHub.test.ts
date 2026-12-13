@@ -179,11 +179,11 @@ describe('SessionHub', () => {
       input: { questions: [expect.objectContaining({ question: 'Pick one' })] },
     })
 
-    // A page that reloads is handed what the mods have standing - not the toast, not the log.
+    // A page that reloads is handed what the mods have standing and the question still waiting - not the toast, not the log.
     posted = []
     hub!.handle({ type: 'ready' })
     await waitFor(() => find('init'))
-    expect(all('agent').filter((m) => !m.replay).map((m) => (m.event as Message).subtype)).toEqual(['ui_status', 'ui_panes'])
+    expect(all('agent').filter((m) => !m.replay).map((m) => (m.event as Message).subtype)).toEqual(['acc_mod_question', 'ui_status', 'ui_panes'])
     expect(find('addedCommands')).toBeDefined()
 
     // The question is answered the way any question is.
@@ -755,6 +755,20 @@ describe('SessionHub', () => {
     expect(find('permissionResolved')).toEqual({ type: 'permissionResolved', sessionId: 't1', id: 'perm-1', decision: 'deny' })
     const reply = await waitFor(() => find('agent', (m) => (m.event as Message).type === 'assistant'))
     expect((reply.event as { message: { content: { text: string }[] } }).message.content[0].text).toBe('permission: deny (The user declined.)')
+  })
+
+  it('draws a waiting permission again for a page that was reloaded, and no longer once answered', async () => {
+    make().handle({ type: 'prompt', sessionId: 't1', id: 'p1', text: 'ask permission' })
+    const card = await waitFor(() => find('permission'))
+    posted = []
+    hub!.handle({ type: 'ready' })
+    expect(await waitFor(() => find('permission'))).toEqual(card)
+
+    hub!.handle({ type: 'permissionDecision', id: 'perm-1', decision: 'allow' })
+    posted = []
+    hub!.handle({ type: 'ready' })
+    await waitFor(() => find('activeTab'))
+    expect(find('permission')).toBeUndefined()
   })
 
   it('remembers only what the CLI offered, and offers no "always" when it offered nothing or forbids it', async () => {

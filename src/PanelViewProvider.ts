@@ -76,6 +76,8 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
   static readonly viewId = 'codeside.panel'
 
   private hub?: SessionHub
+  /** The page on screen; the hub and its processes outlive it (a view moved elsewhere is a new page). */
+  private view?: vscode.WebviewView
   private readonly diffs = new TurnDiffs()
   private readonly statusBar = new StatusBar()
 
@@ -96,12 +98,27 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
     }
     view.webview.html = this.renderHtml(view.webview, dist)
 
-    this.hub?.dispose()
+    this.view = view
+    const hub = (this.hub ??= this.createHub())
+    const messages = view.webview.onDidReceiveMessage((payload: unknown) => {
+      try {
+        hub.handle((typeof payload === 'string' ? JSON.parse(payload) : payload) as Record<string, unknown>)
+      } catch (error) {
+        this.log.appendLine(`unreadable message from the page: ${String(error)}`)
+      }
+    })
+    view.onDidDispose(() => {
+      messages.dispose()
+      if (this.view === view) this.view = undefined
+    })
+  }
+
+  private createHub(): SessionHub {
     const hub = new SessionHub({
       cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd(),
       executable: vscode.workspace.getConfiguration('codeside').get<string>('claudePath') || 'claude',
       version: String((this.context.extension.packageJSON as { version?: string }).version ?? ''),
-      post: (message) => void view.webview.postMessage(message),
+      post: (message) => void this.view?.webview.postMessage(message),
       log: (line) => this.log.appendLine(line),
       // The statistics are about the person, across projects and windows: one file for the machine.
       statsFile: vscode.Uri.joinPath(this.context.globalStorageUri, 'statistics.json').fsPath,
@@ -184,19 +201,10 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
         clipboardRead: () => Promise.resolve(vscode.env.clipboard.readText()),
         notify: (text) => void vscode.window.showInformationMessage(text),
         openKeymap: () => void vscode.commands.executeCommand('workbench.action.openGlobalKeybindings', 'codeside.'),
-        isAway: () => !view.visible || !vscode.window.state.focused,
+        isAway: () => !this.view?.visible || !vscode.window.state.focused,
         // The extension host cannot play audio, so the page plays the file from its own build folder.
-        playSound: (file, volume) => void view.webview.postMessage({ codesideSound: file, volume }),
+        playSound: (file, volume) => void this.view?.webview.postMessage({ codesideSound: file, volume }),
       },
-    })
-    this.hub = hub
-
-    view.webview.onDidReceiveMessage((payload: unknown) => {
-      try {
-        hub.handle((typeof payload === 'string' ? JSON.parse(payload) : payload) as Record<string, unknown>)
-      } catch (error) {
-        this.log.appendLine(`unreadable message from the page: ${String(error)}`)
-      }
     })
     const themeListener = vscode.window.onDidChangeActiveColorTheme(() => hub.themeChanged())
     const dockListener = vscode.workspace.onDidChangeConfiguration((change) => {
@@ -217,14 +225,8 @@ export class PanelViewProvider implements vscode.WebviewViewProvider {
       vscode.window.onDidChangeActiveTextEditor(editorMoved),
       vscode.window.onDidChangeTextEditorSelection(editorMoved),
     ]
-    view.onDidDispose(() => {
-      if (settle) clearTimeout(settle)
-      for (const listener of editorListeners) listener.dispose()
-      themeListener.dispose()
-      dockListener.dispose()
-      hub.dispose()
-      this.statusBar.show(undefined)
-    })
+    this.context.subscriptions.push(themeListener, dockListener, ...editorListeners, { dispose: () => clearTimeout(settle) })
+    return hub
   }
 
   dispose(): void {
