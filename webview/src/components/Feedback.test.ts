@@ -7,7 +7,7 @@ import { ISSUES_URL } from './thanksLinks'
 describe('the way a change gets in', () => {
   it("leads to the project's issue tracker and nowhere else", () => {
     expect(FEEDBACK_WAYS.map((way) => way.url)).toEqual([ISSUES_URL])
-    expect(ISSUES_URL).toMatch(/^https:\/\/gitlab\.gpierson\.fr\/.+\/-\/issues$/)
+    expect(ISSUES_URL).toMatch(/^https:\/\/github\.com\/.+\/issues$/)
   })
 
   it('says something on the card in every language', () => {
@@ -21,7 +21,7 @@ describe('the way a change gets in', () => {
   it("names none of the original author's pages in any language", () => {
     for (const { id } of LOCALES) {
       const text = JSON.stringify(DICTIONARIES[id].feedback)
-      expect(text, id).not.toMatch(/ko-fi|github/i)
+      expect(text, id).not.toMatch(/ko-fi|crmapache/i)
     }
   })
 })

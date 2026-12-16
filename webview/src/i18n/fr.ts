@@ -1599,11 +1599,11 @@ export const fr: Dict = {
   feedback: {
     button: 'Tu veux changer quelque chose ?',
     lead:
-      'Codeside est développé en public sur GitLab. Un bug, un manque ? Ouvre un ticket là-bas - pour un bug, copie dedans le rapport de débogage ci-dessous.',
+      'Codeside est développé en public sur GitHub. Un bug, un manque ? Ouvre un ticket là-bas - pour un bug, copie dedans le rapport de débogage ci-dessous.',
     ways: {
       issue: {
         title: 'Ouvrir un ticket',
-        body: 'Décris le bug ou le changement que tu aimerais. Le code est ouvert aussi : les merge requests sont bienvenues.',
+        body: 'Décris le bug ou le changement que tu aimerais. Le code est ouvert aussi : les pull requests sont bienvenues.',
       },
     },
     thanks: 'Merci d’utiliser le plugin',
