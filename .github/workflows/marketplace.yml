@@ -1,0 +1,35 @@
+# Publishes the .vsix of a GitHub release to the Visual Studio Marketplace, by Trusted Publishing (no stored
+# token). The Marketplace policy names this repository and this file: renaming it breaks publishing.
+name: Marketplace
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Skip anything but the highest version
+        id: latest
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          highest=$(git ls-remote --tags --refs "https://github.com/$GITHUB_REPOSITORY" 'v*' | sed 's#.*refs/tags/##' | sort -V | tail -1)
+          echo "publish=$([ "$TAG" = "$highest" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "Release $TAG, highest tag $highest"
+      - if: steps.latest.outputs.publish == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: steps.latest.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.vsix'
+      - if: steps.latest.outputs.publish == 'true'
+        run: npx --yes @vscode/vsce@4 publish --oidc --skip-duplicate --packagePath *.vsix
