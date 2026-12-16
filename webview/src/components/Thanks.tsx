@@ -24,8 +24,14 @@ export const thanksUrl = (id: string): string | undefined =>
 /** The id of the entry that copies rather than opens - the one errand here with no address of its own. */
 export const SHARE = 'share'
 
-/** Whether a press is one of the ways the "Thanks" achievement counts (see Achievements.ts, "thanks"). */
-export const countsAsThanks = (id: string): boolean => thanksUrl(id) !== undefined || id === SHARE
+/** The id of the entry that leads to the tip page. */
+export const TIP = 'tip'
+
+/**
+ * Whether a press is one of the ways the "Thanks" achievement counts (see Achievements.ts, "thanks"). The tip
+ * is left out: an achievement whose last step can be bought would turn the heart into a request for money.
+ */
+export const countsAsThanks = (id: string): boolean => id !== TIP && (thanksUrl(id) !== undefined || id === SHARE)
 
 /**
  * What lands in the clipboard, ready to be pasted into a chat with somebody.
@@ -49,6 +55,12 @@ export const thanksMenu = (
   title: t.thanks.title,
   width: 266,
   options: [
+    {
+      id: TIP,
+      label: t.thanks.tip,
+      sub: t.thanks.tipSub,
+      icon: '♥',
+    },
     {
       id: 'github',
       label: t.thanks.star,

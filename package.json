@@ -5,6 +5,9 @@
   "version": "0.7.0",
   "publisher": "GuillaumePierson",
   "icon": "media/icon.png",
+  "sponsor": {
+    "url": "https://ko-fi.com/guillaumepiers"
+  },
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",

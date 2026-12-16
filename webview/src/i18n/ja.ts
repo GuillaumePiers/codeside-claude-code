@@ -257,7 +257,7 @@ export const ja: Dict = {
     },
     tokens: { label: '今日のトークン', hint: '今日使った分（全プロジェクト合計）' },
     feedback: { label: 'フィードバックボタン', hint: 'フィードバック画面を開く吹き出し - メニューからはいつでも開けます' },
-    thanks: { label: 'ハート', hint: 'スター、レビュー、または友人へのひとこと' },
+    thanks: { label: 'ハート', hint: 'スター、レビュー、友人へのひとこと、またはチップ' },
   },
 
   history: {
@@ -1065,6 +1065,8 @@ export const ja: Dict = {
     starSub: 'ほかの人がこのプラグインを見つけやすくなります',
     rate: 'プラグインのページで評価する',
     rateSub: 'Visual Studio Marketplace にレビューを書く',
+    tip: 'チップを贈る',
+    tipSub: 'Ko-fi で、1回でも毎月でも',
     share: '友達に教える',
     shareSub: '紹介の一文とリンクをコピーします',
     shareCopied: 'コピーしました - 好きなところに貼ってください',

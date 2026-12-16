@@ -255,7 +255,7 @@ export const es: Dict = {
     },
     tokens: { label: 'Tokens de hoy', hint: 'Gastados hoy, en todos los proyectos' },
     feedback: { label: 'Botón de comentarios', hint: 'La burbuja que abre la pantalla de comentarios - el menú conserva su propio acceso' },
-    thanks: { label: 'Corazón', hint: 'Una estrella, una reseña o una palabra a un amigo' },
+    thanks: { label: 'Corazón', hint: 'Una estrella, una reseña, una palabra a un amigo o una propina' },
   },
 
   history: {
@@ -1069,6 +1069,8 @@ export const es: Dict = {
     starSub: 'Ayuda a que otros encuentren el plugin',
     rate: 'Puntuarlo en la página del plugin',
     rateSub: 'Una reseña en el Visual Studio Marketplace',
+    tip: 'Dejar una propina',
+    tipSub: 'En Ko-fi, una vez o cada mes',
     share: 'Compartir con amigos',
     shareSub: 'Copia una línea sobre él y el enlace',
     shareCopied: 'Copiado - pégalo donde quieras',

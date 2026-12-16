@@ -1,6 +1,6 @@
 import { en } from '../i18n/en'
 import { describe, expect, it } from 'vitest'
-import { countsAsThanks, SHARE, shareText, THANKS_LINKS, thanksMenu, thanksUrl } from './Thanks'
+import { countsAsThanks, SHARE, shareText, THANKS_LINKS, thanksMenu, thanksUrl, TIP } from './Thanks'
 
 const MENU = thanksMenu(en, false)
 
@@ -17,8 +17,8 @@ describe('the thanks menu', () => {
   })
 
   it("leads to none of the original author's pages", () => {
-    expect(Object.values(THANKS_LINKS).join(' ')).not.toMatch(/ko-fi|crmapache|jetbrains/i)
-    expect(MENU.options.map((option) => option.id)).toEqual(['github', 'rate', SHARE])
+    expect(Object.values(THANKS_LINKS).join(' ')).not.toMatch(/mzpizote|crmapache|jetbrains/i)
+    expect(MENU.options.map((option) => option.id)).toEqual([TIP, 'github', 'rate', SHARE])
   })
 
   it('opens nothing for an id from nowhere', () => {
@@ -38,7 +38,7 @@ describe('the thanks menu', () => {
     expect(countsAsThanks(SHARE)).toBe(true)
     expect(countsAsThanks('github')).toBe(true)
     expect(countsAsThanks('rate')).toBe(true)
-    expect(countsAsThanks('tip')).toBe(false)
+    expect(countsAsThanks(TIP)).toBe(false)
     expect(countsAsThanks('sponsor')).toBe(false)
   })
 

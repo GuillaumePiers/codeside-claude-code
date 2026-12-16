@@ -54,6 +54,12 @@ pnpm test && pnpm --filter ./webview test
 Issues are welcome [here](https://github.com/GuillaumePiers/codeside-claude-code/issues). This repository is a
 copy of the GitLab one, where development happens: pull requests are welcome too and are carried over by hand.
 
+## Support
+
+If Codeside is useful to you: a star on [GitHub](https://github.com/GuillaumePiers/codeside-claude-code), a
+review on the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=GuillaumePierson.codeside&ssr=false#review-details),
+or a tip on [Ko-fi](https://ko-fi.com/guillaumepiers). The heart in the panel leads to the same places.
+
 ## License
 
 Elastic License 2.0, inherited from the original project. See [LICENSE](../LICENSE).
