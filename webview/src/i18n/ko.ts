@@ -255,7 +255,7 @@ export const ko: Dict = {
     },
     tokens: { label: '오늘의 토큰', hint: '오늘 쓴 토큰 (모든 프로젝트 합계)' },
     feedback: { label: '피드백 버튼', hint: '피드백 화면을 여는 말풍선 - 메뉴에서는 언제든 열 수 있어요' },
-    thanks: { label: '하트', hint: '친구에게 한마디' },
+    thanks: { label: '하트', hint: '별, 리뷰, 친구에게 한마디, 또는 후원' },
   },
 
   history: {
@@ -1059,6 +1059,12 @@ export const ko: Dict = {
   thanks: {
     button: '플러그인이 마음에 드나요? 고맙다고 전하기',
     title: '고맙다고 전하기',
+    star: 'GitHub에 별 주기',
+    starSub: '다른 사람들이 이 플러그인을 찾기 쉬워져요',
+    rate: '플러그인 페이지에서 평가하기',
+    rateSub: 'Visual Studio Marketplace에 리뷰 남기기',
+    tip: '후원하기',
+    tipSub: 'Ko-fi에서 한 번 또는 매달',
     share: '친구에게 알리기',
     shareSub: '소개 한 줄과 링크를 복사해요',
     shareCopied: '복사했어요 - 원하는 곳에 붙여 넣으세요',
