@@ -2,7 +2,7 @@
   "name": "codeside",
   "displayName": "Codeside",
   "description": "A chat GUI for Claude Code. Independent modified version of Amazing Claude Code GUI by Maksim Zolotoi, not the original.",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "publisher": "GuillaumePierson",
   "icon": "media/icon.png",
   "sponsor": {
@@ -11,8 +11,12 @@
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
-    "url": "https://gitlab.gpierson.fr/vscode/codeside-claude-code.git"
+    "url": "https://github.com/GuillaumePiers/codeside-claude-code.git"
   },
+  "bugs": {
+    "url": "https://github.com/GuillaumePiers/codeside-claude-code/issues"
+  },
+  "homepage": "https://github.com/GuillaumePiers/codeside-claude-code#readme",
   "private": true,
   "engines": {
     "vscode": "^1.95.0"
@@ -235,7 +239,7 @@
     "build": "pnpm build:webview && pnpm build:extension",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
-    "package": "pnpm build && vsce package --no-dependencies --baseContentUrl https://gitlab.gpierson.fr/vscode/codeside-claude-code/-/raw/main/ --baseImagesUrl https://gitlab.gpierson.fr/vscode/codeside-claude-code/-/raw/main/",
+    "package": "pnpm build && vsce package --no-dependencies --readme-path MARKETPLACE.md --githubBranch main",
     "lint": "eslint src",
     "test": "vitest run"
   },

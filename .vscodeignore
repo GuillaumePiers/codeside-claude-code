@@ -3,7 +3,7 @@
 !package.nls*.json
 !LICENSE
 !NOTICE.md
-!README.md
-!media/**
+!media/codeside.svg
+!media/icon.png
 !out/extension.js
 !webview/dist/**

@@ -3,10 +3,14 @@
 _A chat GUI for Claude Code, in VSCode._
 
 > **Independent modified version** of [Amazing Claude Code GUI](https://github.com/crmapache/amazing-claude-code)
-> by Maksim Zolotoi, ported from JetBrains to VSCode. Not the original project. See [NOTICE.md](../NOTICE.md).
+> by Maksim Zolotoi, ported from JetBrains to VSCode. Not the original project. See [NOTICE.md](https://github.com/GuillaumePiers/codeside-claude-code/blob/main/NOTICE.md).
 
 A chat panel for the Claude Code CLI: a real conversation with an input field and parsed output, instead of a
 terminal session. Work in progress.
+
+<p align="center">
+  <img src="../media/screenshots/turn.png" width="380" alt="A turn in progress: edits, a running command and the task list">
+</p>
 
 ## Install
 
@@ -38,6 +42,19 @@ Requires VSCode 1.95+. If `claude` is not on your PATH, set `codeside.claudePath
 - MCP servers, plugins, Claude Code's `/config`, statistics and achievements, scenarios;
 - the interface in ten languages, following VSCode's theme, language and editor font.
 
+## Screenshots
+
+<p align="center">
+  <img src="../media/screenshots/plan.png" width="260" alt="A plan awaiting approval">
+  <img src="../media/screenshots/permission.png" width="260" alt="A permission request">
+  <img src="../media/screenshots/question.png" width="260" alt="A question with options">
+</p>
+<p align="center">
+  <img src="../media/screenshots/subagents.png" width="260" alt="Subagents running in parallel">
+  <img src="../media/screenshots/composer.png" width="260" alt="The input field with queued messages">
+  <img src="../media/screenshots/stats.png" width="260" alt="The statistics tab">
+</p>
+
 ## Build from source
 
 Requirements: Node.js 20+, pnpm 10+, VSCode 1.95+.
@@ -62,4 +79,4 @@ or a tip on [Ko-fi](https://ko-fi.com/guillaumepiers). The heart in the panel le
 
 ## License
 
-Elastic License 2.0, inherited from the original project. See [LICENSE](../LICENSE).
+Elastic License 2.0, inherited from the original project. See [LICENSE](https://github.com/GuillaumePiers/codeside-claude-code/blob/main/LICENSE).
