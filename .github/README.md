@@ -11,13 +11,18 @@ terminal session. Work in progress.
 ## Install
 
 1. Install the [`claude` CLI](https://docs.anthropic.com/en/docs/claude-code) and sign in once in a terminal.
-2. Download the `.vsix` of the
-   [latest release](https://github.com/GuillaumePiers/codeside-claude-code/releases/latest).
-3. In VSCode: **Extensions** view, `...` menu, **Install from VSIX...**, or:
+2. Install Codeside from the
+   [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=GuillaumePierson.codeside):
+   search for **Codeside** in VSCode's **Extensions** view, or run:
    ```bash
-   code --install-extension codeside-<version>.vsix
+   code --install-extension GuillaumePierson.codeside
    ```
-4. Click the Codeside icon (a speech bubble) in the activity bar.
+3. Click the Codeside icon (a speech bubble) in the activity bar.
+
+Without the Marketplace, download the `.vsix` of the
+[latest release](https://github.com/GuillaumePiers/codeside-claude-code/releases/latest), then in the
+**Extensions** view use the `...` menu, **Install from VSIX...**, or run
+`code --install-extension codeside-<version>.vsix`.
 
 Requires VSCode 1.95+. If `claude` is not on your PATH, set `codeside.claudePath`.
 
