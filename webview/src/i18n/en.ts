@@ -328,7 +328,7 @@ export const en = {
     },
     tokens: { label: 'Tokens today', hint: 'Spent today, across every project' },
     feedback: { label: 'Feedback button', hint: 'The bubble that opens the feedback screen - the menu keeps its own way in' },
-    thanks: { label: 'Heart', hint: 'A word to a friend' },
+    thanks: { label: 'Heart', hint: 'A star or a word to a friend' },
   },
 
   history: {
@@ -1366,6 +1366,8 @@ export const en = {
   thanks: {
     button: 'Enjoying the plugin? Say thanks',
     title: 'SAY THANKS',
+    star: 'Star on GitHub',
+    starSub: 'Helps other people find the plugin',
     share: 'Share with friends',
     shareSub: 'Copies a line about it and the link',
     shareCopied: 'Copied - paste it wherever you like',

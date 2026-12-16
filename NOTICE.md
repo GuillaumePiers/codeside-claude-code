@@ -24,7 +24,8 @@ whose copyright and license notices are kept unchanged. The interface in
 - `webview/src/components/SideMenu.tsx`: the original author's advertisement card removed; the rows of
   screens not ported yet (remote access, voice input, usage statistics) hidden.
 - `webview/src/components/thanksLinks.ts`, `Thanks.tsx`, `Feedback.tsx` and their tests: the original
-  author's GitHub, review and tip pages removed; the feedback screen leads to Codeside's GitHub issues.
+  author's GitHub, review and tip pages removed; the star and the feedback screen lead to Codeside's GitHub
+  (repository and issues).
 - `webview/src/i18n/*.ts`, `webview/src/stats/poster.ts` and its test: product name, share text and the name
   of the saved pictures; feedback and thanks texts without the author's pages; the menu footer keeps the
   credit "based on Amazing Claude Code GUI by Maksim Zolotoi".

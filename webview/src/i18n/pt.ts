@@ -255,7 +255,7 @@ export const pt: Dict = {
     },
     tokens: { label: 'Tokens de hoje', hint: 'Gastos hoje, em todos os projetos' },
     feedback: { label: 'Botão de feedback', hint: 'O balão que abre a tela de feedback - o menu mantém o próprio acesso' },
-    thanks: { label: 'Coração', hint: 'Uma palavra a um amigo' },
+    thanks: { label: 'Coração', hint: 'Uma estrela ou uma palavra a um amigo' },
   },
 
   history: {
@@ -1065,6 +1065,8 @@ export const pt: Dict = {
   thanks: {
     button: 'Curtindo o plugin? Diga obrigado',
     title: 'DIZER OBRIGADO',
+    star: 'Dar uma estrela no GitHub',
+    starSub: 'Ajuda outras pessoas a encontrarem o plugin',
     share: 'Compartilhar com amigos',
     shareSub: 'Copia uma linha sobre ele e o link',
     shareCopied: 'Copiado - cole onde quiser',

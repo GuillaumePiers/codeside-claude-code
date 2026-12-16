@@ -50,6 +50,13 @@ export const thanksMenu = (
   width: 266,
   options: [
     {
+      id: 'github',
+      label: t.thanks.star,
+      sub: t.thanks.starSub,
+      icon: '★',
+      iconTone: 'warn',
+    },
+    {
       id: SHARE,
       label: t.thanks.share,
       sub: copied ? t.thanks.shareCopied : t.thanks.shareSub,
