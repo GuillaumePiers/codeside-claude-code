@@ -57,6 +57,12 @@ export const thanksMenu = (
       iconTone: 'warn',
     },
     {
+      id: 'rate',
+      label: t.thanks.rate,
+      sub: t.thanks.rateSub,
+      icon: '✎',
+    },
+    {
       id: SHARE,
       label: t.thanks.share,
       sub: copied ? t.thanks.shareCopied : t.thanks.shareSub,

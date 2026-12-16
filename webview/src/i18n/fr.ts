@@ -259,7 +259,7 @@ export const fr: Dict = {
     },
     tokens: { label: 'Tokens du jour', hint: 'Dépensés aujourd’hui, tous projets confondus' },
     feedback: { label: 'Bouton de retour', hint: 'La bulle qui ouvre l’écran des retours - le menu garde son propre accès' },
-    thanks: { label: 'Cœur', hint: 'Une étoile ou un mot à un ami' },
+    thanks: { label: 'Cœur', hint: 'Une étoile, un avis ou un mot à un ami' },
   },
 
   history: {
@@ -1071,6 +1071,8 @@ export const fr: Dict = {
     title: 'DIRE MERCI',
     star: 'Mettre une étoile sur GitHub',
     starSub: 'Aide les autres à trouver le plugin',
+    rate: 'Le noter sur la page du plugin',
+    rateSub: 'Un avis sur le Visual Studio Marketplace',
     share: 'Partager avec des amis',
     shareSub: 'Copie une phrase à son sujet et le lien',
     shareCopied: 'Copié - colle-le où tu veux',

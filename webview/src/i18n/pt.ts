@@ -255,7 +255,7 @@ export const pt: Dict = {
     },
     tokens: { label: 'Tokens de hoje', hint: 'Gastos hoje, em todos os projetos' },
     feedback: { label: 'Botão de feedback', hint: 'O balão que abre a tela de feedback - o menu mantém o próprio acesso' },
-    thanks: { label: 'Coração', hint: 'Uma estrela ou uma palavra a um amigo' },
+    thanks: { label: 'Coração', hint: 'Uma estrela, uma avaliação ou uma palavra a um amigo' },
   },
 
   history: {
@@ -1067,6 +1067,8 @@ export const pt: Dict = {
     title: 'DIZER OBRIGADO',
     star: 'Dar uma estrela no GitHub',
     starSub: 'Ajuda outras pessoas a encontrarem o plugin',
+    rate: 'Avaliar na página do plugin',
+    rateSub: 'Uma avaliação no Visual Studio Marketplace',
     share: 'Compartilhar com amigos',
     shareSub: 'Copia uma linha sobre ele e o link',
     shareCopied: 'Copiado - cole onde quiser',

@@ -255,7 +255,7 @@ export const zh: Dict = {
     },
     tokens: { label: '今日 token', hint: '今天消耗的，所有项目合计' },
     feedback: { label: '反馈按钮', hint: '打开反馈页面的气泡 - 菜单里始终可以打开' },
-    thanks: { label: '爱心', hint: '一颗星，或向朋友推荐' },
+    thanks: { label: '爱心', hint: '一颗星、一条评价，或向朋友推荐' },
   },
 
   history: {
@@ -1061,6 +1061,8 @@ export const zh: Dict = {
     title: '说声谢谢',
     star: '在 GitHub 上加星',
     starSub: '让更多人能找到这个插件',
+    rate: '去插件页面打个分',
+    rateSub: '在 Visual Studio Marketplace 写条评价',
     share: '分享给朋友',
     shareSub: '复制一句介绍和链接',
     shareCopied: '已复制 - 想贴哪儿就贴哪儿',

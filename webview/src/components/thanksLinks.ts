@@ -7,10 +7,11 @@
  * in Thanks.tsx they closed a circle of imports, and whichever file the bundle happened to evaluate first
  * decided whether the panel started or died on "THANKS_LINKS before initialization".
  *
- * Codeside: the star leads to Codeside's own GitHub; the original author's review and tip pages were removed.
+ * Codeside: the star and the review lead to Codeside's own pages; the original author's tip page was removed.
  */
 export const THANKS_LINKS: Readonly<Record<string, string>> = {
   github: 'https://github.com/GuillaumePiers/codeside-claude-code',
+  rate: 'https://marketplace.visualstudio.com/items?itemName=GuillaumePierson.codeside&ssr=false#review-details',
 }
 
 /** Where bugs and requests about Codeside go. */

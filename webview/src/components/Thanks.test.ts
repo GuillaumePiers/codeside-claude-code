@@ -18,7 +18,7 @@ describe('the thanks menu', () => {
 
   it("leads to none of the original author's pages", () => {
     expect(Object.values(THANKS_LINKS).join(' ')).not.toMatch(/ko-fi|crmapache|jetbrains/i)
-    expect(MENU.options.map((option) => option.id)).toEqual(['github', SHARE])
+    expect(MENU.options.map((option) => option.id)).toEqual(['github', 'rate', SHARE])
   })
 
   it('opens nothing for an id from nowhere', () => {
@@ -37,6 +37,7 @@ describe('the thanks menu', () => {
   it('counts the share towards the achievement and nothing from nowhere', () => {
     expect(countsAsThanks(SHARE)).toBe(true)
     expect(countsAsThanks('github')).toBe(true)
+    expect(countsAsThanks('rate')).toBe(true)
     expect(countsAsThanks('tip')).toBe(false)
     expect(countsAsThanks('sponsor')).toBe(false)
   })
