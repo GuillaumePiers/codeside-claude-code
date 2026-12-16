@@ -1577,11 +1577,11 @@ export const es: Dict = {
   feedback: {
     button: '¿Quieres cambiar algo?',
     lead:
-      'Codeside se desarrolla en abierto en GitLab. ¿Has encontrado un error o echas algo en falta? Abre una incidencia allí; si es un error, copia en ella el informe de depuración de abajo.',
+      'Codeside se desarrolla en abierto en GitHub. ¿Has encontrado un error o echas algo en falta? Abre una incidencia allí; si es un error, copia en ella el informe de depuración de abajo.',
     ways: {
       issue: {
         title: 'Abrir una incidencia',
-        body: 'Describe el error o el cambio que te gustaría. El código también es abierto: las merge requests son bienvenidas.',
+        body: 'Describe el error o el cambio que te gustaría. El código también es abierto: las pull requests son bienvenidas.',
       },
     },
     thanks: 'Gracias por usar el plugin',

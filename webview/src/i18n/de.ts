@@ -1581,11 +1581,11 @@ export const de: Dict = {
   feedback: {
     button: 'Möchtest du etwas ändern?',
     lead:
-      'Codeside wird offen auf GitLab entwickelt. Einen Fehler gefunden oder fehlt dir etwas? Eröffne dort ein Issue - bei einem Fehler kopiere den Debug-Bericht unten hinein.',
+      'Codeside wird offen auf GitHub entwickelt. Einen Fehler gefunden oder fehlt dir etwas? Eröffne dort ein Issue - bei einem Fehler kopiere den Debug-Bericht unten hinein.',
     ways: {
       issue: {
         title: 'Issue eröffnen',
-        body: 'Beschreibe den Fehler oder die gewünschte Änderung. Der Code ist ebenfalls offen: Merge Requests sind willkommen.',
+        body: 'Beschreibe den Fehler oder die gewünschte Änderung. Der Code ist ebenfalls offen: Pull Requests sind willkommen.',
       },
     },
     thanks: 'Danke, dass du das Plugin nutzt',

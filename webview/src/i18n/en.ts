@@ -2067,11 +2067,11 @@ export const en = {
   feedback: {
     button: 'Want something changed?',
     lead:
-      'Codeside is developed in the open on GitLab. Found a bug, or missing something? Open an issue there - for a bug, copy the debug report below into it.',
+      'Codeside is developed in the open on GitHub. Found a bug, or missing something? Open an issue there - for a bug, copy the debug report below into it.',
     ways: {
       issue: {
         title: 'Open an issue',
-        body: 'Describe the bug or the change you would like. The code is open too: merge requests are welcome.',
+        body: 'Describe the bug or the change you would like. The code is open too: pull requests are welcome.',
       },
     },
     thanks: 'Thank you for using the plugin',

@@ -5,3 +5,4 @@ webview/dist/
 *.tar.gz
 _a_supprimer/
 .pnpm-store/
+docs/token.md

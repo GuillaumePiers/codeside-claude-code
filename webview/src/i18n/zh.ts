@@ -1569,11 +1569,11 @@ export const zh: Dict = {
   feedback: {
     button: '想改点什么？',
     lead:
-      'Codeside 在 GitLab 上公开开发。发现了 bug，或者缺少什么功能？请在那里提一个 issue；如果是 bug，请把下面的调试报告复制进去。',
+      'Codeside 在 GitHub 上公开开发。发现了 bug，或者缺少什么功能？请在那里提一个 issue；如果是 bug，请把下面的调试报告复制进去。',
     ways: {
       issue: {
         title: '提一个 issue',
-        body: '描述 bug 或你希望的改动。代码同样是开放的，欢迎提交合并请求。',
+        body: '描述 bug 或你希望的改动。代码同样是开放的，欢迎提交拉取请求。',
       },
     },
     thanks: '感谢你使用这个插件',
