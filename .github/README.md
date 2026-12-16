@@ -3,7 +3,7 @@
 _A chat GUI for Claude Code, in VSCode._
 
 > **Independent modified version** of [Amazing Claude Code GUI](https://github.com/crmapache/amazing-claude-code)
-> by Maksim Zolotoi, ported from JetBrains to VSCode. Not the original project. See [NOTICE.md](../NOTICE.md).
+> by Maksim Zolotoi, ported from JetBrains to VSCode. Not the original project. See [NOTICE.md](https://github.com/GuillaumePiers/codeside-claude-code/blob/main/NOTICE.md).
 
 A chat panel for the Claude Code CLI: a real conversation with an input field and parsed output, instead of a
 terminal session. Work in progress.
@@ -62,4 +62,4 @@ or a tip on [Ko-fi](https://ko-fi.com/guillaumepiers). The heart in the panel le
 
 ## License
 
-Elastic License 2.0, inherited from the original project. See [LICENSE](../LICENSE).
+Elastic License 2.0, inherited from the original project. See [LICENSE](https://github.com/GuillaumePiers/codeside-claude-code/blob/main/LICENSE).
