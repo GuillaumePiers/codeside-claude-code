@@ -8,6 +8,10 @@ _A chat GUI for Claude Code, in VSCode._
 A chat panel for the Claude Code CLI: a real conversation with an input field and parsed output, instead of a
 terminal session. Work in progress.
 
+<p align="center">
+  <img src="../media/screenshots/turn.png" width="380" alt="A turn in progress: edits, a running command and the task list">
+</p>
+
 ## Install
 
 1. Install the [`claude` CLI](https://docs.anthropic.com/en/docs/claude-code) and sign in once in a terminal.
@@ -37,6 +41,19 @@ Requires VSCode 1.95+. If `claude` is not on your PATH, set `codeside.claudePath
 - message queue, `!command`, `/btw` side questions, search across conversations, sound alerts, status bar;
 - MCP servers, plugins, Claude Code's `/config`, statistics and achievements, scenarios;
 - the interface in ten languages, following VSCode's theme, language and editor font.
+
+## Screenshots
+
+<p align="center">
+  <img src="../media/screenshots/plan.png" width="260" alt="A plan awaiting approval">
+  <img src="../media/screenshots/permission.png" width="260" alt="A permission request">
+  <img src="../media/screenshots/question.png" width="260" alt="A question with options">
+</p>
+<p align="center">
+  <img src="../media/screenshots/subagents.png" width="260" alt="Subagents running in parallel">
+  <img src="../media/screenshots/composer.png" width="260" alt="The input field with queued messages">
+  <img src="../media/screenshots/stats.png" width="260" alt="The statistics tab">
+</p>
 
 ## Build from source
 
